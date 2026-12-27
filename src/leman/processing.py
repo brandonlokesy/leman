@@ -699,6 +699,22 @@ def _draw_region_box(ax, region, color, label=None, lw=1.2, ls="-"):
     ax.add_patch(rect)
     return rect
 
+def _per_frame(values, n_frames: int, what: str) -> np.ndarray:
+    """
+    *values* as an array, refused unless it holds one value for each frame.
+
+    Frames and their values are paired by position alone, so a wrong length is the
+    only sign that they belong to different acquisitions.
+    """
+    values = np.asarray(values)
+    if values.shape != (n_frames,):
+        raise ValueError(
+            f"{what} needs one value per frame, so shape ({n_frames},) for these "
+            f"{n_frames} frames; got shape {values.shape}."
+        )
+    return values
+
+
 # Statistics _apply_bg_region can estimate a pedestal with.
 _BG_STATS = {"median": np.median, "mean": np.mean}
 

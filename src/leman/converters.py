@@ -374,7 +374,8 @@ def _image_frames(directory, prefix=None, *, stacklevel: int) -> tuple:
     skipped = {f: kind for f, kind in kinds.items() if kind != "image"}
     if not images:
         return [], skipped
-    return _order_by_iter(images, directory, stacklevel=stacklevel), skipped
+    return _order_by_iter(images, directory, stacklevel=stacklevel,
+                          from_zero=True), skipped
 
 
 def _describe(skipped: dict) -> str:

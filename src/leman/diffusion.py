@@ -164,7 +164,7 @@ class DiffusionSequenceResult:
         Per-frame results, one entry per image in the sequence.
     var_array : np.ndarray or None
         External variable axis (e.g. power in µW, time in s, E-field in
-        mV/nm).  Echoed from the call for convenience.
+        mV/nm), one value per frame.  Echoed from the call for convenience.
     var_label : str
         Human-readable label for *var_array* (e.g. ``"Power"``).
     var_units : str
@@ -175,6 +175,11 @@ class DiffusionSequenceResult:
     var_array : np.ndarray | None = None
     var_label : str               = ""
     var_units : str               = ""
+
+    def __post_init__(self):
+        if self.var_array is not None:
+            self.var_array = processing._per_frame(
+                self.var_array, len(self.frames), "var_array")
 
     # --- Convenience array accessors --------------------------------------
 
@@ -446,7 +451,8 @@ scale_units, origin
           15 % of ``image.max()``.
     var_array : array-like, optional
         External variable axis (time, power, E-field, …), one value per
-        frame.  Stored in the result for downstream plotting.
+        frame; any other length is refused.  Stored in the result for downstream
+        plotting.
     var_label : str
         Human-readable label for *var_array* (e.g. ``"Power"``).
     var_units : str
@@ -463,6 +469,10 @@ scale_units, origin
         imgs = [_resolve_frame(frames, i) for i in range(frames.n_frames)]
     else:
         imgs = list(frames)
+
+    # Before the loop, which can take minutes.
+    if var_array is not None:
+        var_array = processing._per_frame(var_array, len(imgs), "var_array")
 
     results = [
         analyse_diffusion_cloud(
@@ -482,7 +492,7 @@ scale_units, origin
 
     return DiffusionSequenceResult(
         frames    = results,
-        var_array = np.asarray(var_array) if var_array is not None else None,
+        var_array = var_array,
         var_label = var_label,
         var_units = var_units,
     )

@@ -2082,8 +2082,8 @@ def animate_real_space_PL_map(
     ax : matplotlib.axes.Axes, optional
     var_array : array-like, optional
         Values of the swept parameter, one per frame (e.g. electric field,
-        optical power, gate voltage). When ``None``, no per-frame subtitle
-        is shown.
+        optical power, gate voltage); any other length is refused. When
+        ``None``, no per-frame subtitle is shown.
     var_label : str
         Label prepended to the per-frame value, e.g. ``"Power"``.
         Produces ``"Power: 1.23 µW"``.  Pass ``""`` (default) to show
@@ -2137,6 +2137,9 @@ def animate_real_space_PL_map(
     ...     title     = "Power-dependent PL",
     ... )
     """
+    if var_array is not None:
+        var_array = processing._per_frame(var_array, scan.n_frames, "var_array")
+
     fig, ax = plot_real_space_PL_map(scan, ax, idx=0, xlabel=xlabel, ylabel=ylabel,
                                      cmap=(cmap), frame_source=frame_source)
     im = ax.images[0] if ax.images else ax.imshow(
@@ -4305,6 +4308,12 @@ class DiffusionCloudPanel(AnimationPanel):
         bg_region_color   : str   = "orange",
     ):
         self.scan           = scan
+        if seq_result is not None and len(seq_result.frames) != self.n_frames:
+            raise ValueError(
+                f"seq_result holds {len(seq_result.frames)} analysed frames and this "
+                f"scan has {self.n_frames}; contour i is drawn on frame i, so it has "
+                f"to be the analysis of this scan."
+            )
         self._seq_result    = seq_result
         self.title          = title
         self.cmap           = cmap
@@ -4327,7 +4336,9 @@ class DiffusionCloudPanel(AnimationPanel):
         self.laser_halo_color    = laser_halo_color
         self._laser_circle       = None   # artist stored for blit
         # swept-variable display (None means "inherit from seq_result later")
-        self._var_array_override = np.asarray(var_array) if var_array is not None else None
+        self._var_array_override = (
+            None if var_array is None
+            else processing._per_frame(var_array, self.n_frames, "var_array"))
         self._var_label_override = var_label
         self._var_units_override = var_units
         self._var_fmt        = var_fmt
@@ -4387,15 +4398,12 @@ class DiffusionCloudPanel(AnimationPanel):
         3. ``None`` — no per-frame subtitle is shown.
 
         The array is kept at full length and read at each frame's own index, so a
-        window shows the values belonging to the frames it displays.
+        window shows the values belonging to the frames it displays.  Its length
+        was checked where it came in.
         """
-        arr = self._var_array_override
-        if arr is None and seq.var_array is not None:
-            arr = seq.var_array
-        if arr is not None:
-            self._var_array = np.asarray(arr)
-        else:
-            self._var_array = None
+        self._var_array = (self._var_array_override
+                           if self._var_array_override is not None
+                           else seq.var_array)
 
         self._var_label = (
             self._var_label_override

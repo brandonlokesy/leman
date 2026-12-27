@@ -143,6 +143,22 @@ def test_gap_in_frames_warns_and_does_not_close_up(tmp_path):
     assert np.allclose(scan.load_frame(1), 2.0)
 
 
+def test_a_sequence_that_does_not_start_at_zero_warns(tmp_path):
+    # The one gap with nothing below it to show for it, and the worst: every frame
+    # is shifted against a per-frame variable array.
+    for i in (1, 2, 3):
+        _frame(tmp_path, f"pl_iter_{i}.csv", i)
+    with pytest.warns(UserWarning, match=r"missing iteration\(s\) \[0\] between iter_0"):
+        scan = ACImgSweep(tmp_path, prefix="pl_")
+    assert np.allclose(scan.load_frame(0), 1.0)
+
+
+def test_a_long_gap_is_summarised(tmp_path):
+    _frame(tmp_path, "pl_iter_500.csv", 1)
+    with pytest.warns(UserWarning, match=r"9, …\] \(500 in all\)"):
+        ACImgSweep(tmp_path, prefix="pl_")
+
+
 def test_frames_without_iter_suffix_warn(tmp_path):
     for name in ("a", "b"):
         _frame(tmp_path, f"pl_{name}.csv", 0)

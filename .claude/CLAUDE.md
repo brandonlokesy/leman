@@ -403,9 +403,8 @@ on whether bwarea semantics are wanted at all (**A4**).
   not by reading `def` lines.** Where a refactor moves a `warnings.warn` to a new
   depth, thread `stacklevel` through as a parameter and pass the value that keeps it
   pointing where it pointed — preserve the bug, do not quietly fix it here.
-- `DiffusionCloudPanel` accepts a `var_array` shorter than the animation and raises
-  partway through rendering, and analyses every frame regardless of how many are being
-  shown (**A18**, **E19**).
+- `DiffusionCloudPanel` analyses every frame regardless of how many are being shown
+  (**E19**).
 
 ## Working style
 

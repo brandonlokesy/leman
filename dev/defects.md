@@ -882,7 +882,7 @@ Not closed: `SingleSpectrum` still has no `energy_spectra_pre_jacobian` and no r
 rung (it takes no `cosmic_rays=`, deliberately). Nothing reaches the former.
 
 **A18. `DiffusionCloudPanel` never checks `var_array` against the frame count, so a short
-one crashes mid-animation.** `_resolve_var` (`DiffusionCloudPanel._resolve_var`) does
+one crashes mid-animation.** **[FIXED — 2026-12-27, with A43]** `_resolve_var` (`DiffusionCloudPanel._resolve_var`) does
 `np.asarray(arr)[:n_frames]`, which truncates a *long* array silently and accepts a
 *short* one without comment. `_frame_title` then indexes `self._var_array[frame]`, so an
 array shorter than the animation raises `IndexError` partway through rendering — after
@@ -1542,7 +1542,8 @@ axis whatever was loaded, smooths by default (**A27**), numbers frames by positi
 `TrimmedImageSequence` drops the image background. *Fix:* all together, by handing the
 original scans to `animate_panels(frames=…)`.
 
-**A43. Per-frame values are paired with frames without a length check.** — *open* **S1**
+**A43. Per-frame values are paired with frames without a length check.**
+**[FIXED — 2026-12-27]** **S1**
 `diffusion.analyse_diffusion_sequence(var_array=)` and a precomputed `seq_result=` are
 accepted at any length, which labels frames with values that are not theirs. `_order_by_iter`
 reports a gap inside a sequence and says nothing when `iter_0` itself is missing, which

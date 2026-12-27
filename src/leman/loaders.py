@@ -1419,7 +1419,8 @@ def _drop_unwritten_blocks(axis_col: np.ndarray, path) -> tuple:
 _ITER_INDEX = re.compile(r"_iter_(\d+)$", re.IGNORECASE)
 
 
-def _order_by_iter(files: list, path, *, stacklevel: int) -> list:
+def _order_by_iter(files: list, path, *, stacklevel: int,
+                   from_zero: bool = False) -> list:
     """
     Sort per-point export files by the integer in their ``_iter_N`` suffix.
 
@@ -1440,6 +1441,11 @@ def _order_by_iter(files: list, path, *, stacklevel: int) -> list:
         Stack level for the warnings below, counted from inside this function, so
         ``2`` attributes them to the immediate caller.  A caller reached through
         several private layers passes the depth that lands on its own entry point.
+    from_zero : bool
+        Whether the export is known to start at ``iter_0``, so that a first file
+        with any other index means the start is missing.  True of an image
+        sequence.  Not assumed of a TRPL folder: some hold nothing before a later
+        index, and nothing says that a file is missing from them.
 
     Returns
     -------
@@ -1458,7 +1464,8 @@ def _order_by_iter(files: list, path, *, stacklevel: int) -> list:
         exceeds the number of distinct points and every point from the collision
         onward is offset against a per-point variable array.
     UserWarning
-        If iterations are missing between the lowest and highest present.
+        If iterations are missing below the highest present — from ``iter_0`` up
+        when *from_zero* is set, and from the lowest present otherwise.
     """
     indexed = []
     for f in files:
@@ -1498,11 +1505,14 @@ def _order_by_iter(files: list, path, *, stacklevel: int) -> list:
         )
 
     seen    = [idx for idx, _ in indexed]
-    missing = sorted(set(range(seen[0], seen[-1] + 1)) - set(seen))
+    start   = 0 if from_zero else seen[0]
+    missing = sorted(set(range(start, seen[-1] + 1)) - set(seen))
     if missing:
+        named = (str(missing) if len(missing) <= 10
+                 else f"[{', '.join(map(str, missing[:10]))}, …] ({len(missing)} in all)")
         warnings.warn(
-            f"'{path}' is missing iteration(s) {missing} between iter_"
-            f"{seen[0]} and iter_{seen[-1]} — an aborted or partly copied "
+            f"'{path}' is missing iteration(s) {named} between iter_"
+            f"{start} and iter_{seen[-1]} — an aborted or partly copied "
             f"export. The {len(seen)} file(s) present are loaded in order, so "
             f"index i is not iteration i.",
             UserWarning, stacklevel=stacklevel,
@@ -7381,7 +7391,7 @@ class ACImgSweep:
         # the wrong index into animations and into
         # analyse_diffusion_sequence(var_array=…).
         # stacklevel 3: the helper, this __init__, the caller's line.
-        self.files = _order_by_iter(images, path, stacklevel=3)
+        self.files = _order_by_iter(images, path, stacklevel=3, from_zero=True)
 
     @staticmethod
     def _describe_skipped(skipped: dict) -> str:

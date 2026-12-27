@@ -15,6 +15,7 @@ import pytest
 
 from leman import plotting
 from leman.diffusion import (
+    DiffusionSequenceResult,
     analyse_diffusion_cloud,
     analyse_diffusion_sequence,
 )
@@ -241,4 +242,62 @@ def test_the_trajectory_plot_still_says_px_without_a_scale():
 
     # use_real=True but nothing was converted, so the pixel branch holds.
     assert ax.get_ylabel() == "Centroid (px)"
+    matplotlib.pyplot.close(fig)
+
+
+# ---------------------------------------------------------------------------
+# One value per frame, one analysis per frame
+# ---------------------------------------------------------------------------
+#
+# Frames, their analyses and their values are paired by position alone.  A wrong
+# length is the only sign that they come from different acquisitions, and without a
+# check the animation plays on with the wrong labels.
+
+
+class _Sequence:
+    laser_ref = None
+    bg_region = None
+
+    def __init__(self, n_frames):
+        self.n_frames = n_frames
+
+    def load_frame(self, idx):
+        return _plain_cloud()
+
+
+@pytest.mark.parametrize("values", [[1.0, 2.0], [1.0, 2.0, 3.0, 4.0], 5.0,
+                                    [[1.0], [2.0], [3.0]]])
+def test_values_that_are_not_one_per_frame_are_refused(values):
+    scan   = _Sequence(3)
+    result = analyse_diffusion_sequence(scan)
+    message = r"var_array needs one value per frame, so shape \(3,\)"
+    with pytest.raises(ValueError, match=message):
+        analyse_diffusion_sequence(scan, var_array=values)
+    with pytest.raises(ValueError, match=message):
+        DiffusionSequenceResult(frames=result.frames, var_array=values)
+    with pytest.raises(ValueError, match=message):
+        plotting.DiffusionCloudPanel(scan, var_array=values)
+    with pytest.raises(ValueError, match=message):
+        plotting.animate_real_space_PL_map(scan, var_array=values)
+    assert matplotlib.pyplot.get_fignums() == []
+
+
+@pytest.mark.parametrize("n_analysed", [2, 4])
+def test_an_analysis_of_another_scan_is_refused(n_analysed):
+    result = analyse_diffusion_sequence(_Sequence(n_analysed))
+    with pytest.raises(ValueError, match=f"holds {n_analysed} analysed frames .* has 3"):
+        plotting.DiffusionCloudPanel(_Sequence(3), seq_result=result)
+
+
+def test_the_panel_labels_each_frame_with_its_own_value():
+    result = analyse_diffusion_sequence(_Sequence(3), var_array=[10.0, 20.0, 30.0],
+                                        var_label="Power", var_units="uW")
+    panels = [plotting.DiffusionCloudPanel(_Sequence(3), seq_result=result)]
+    fig, anim = plotting.animate_panels(panels, frames=[2, 0])
+    titles = []
+    for frame in anim.new_frame_seq():
+        anim._func(frame)
+        titles.append(fig.get_suptitle())
+    assert [t.split("|")[-1].strip() for t in titles] == ["Power: 30 uW", "Power: 10 uW"]
+    anim._draw_was_started = True                 # stepped by hand, never rendered
     matplotlib.pyplot.close(fig)
