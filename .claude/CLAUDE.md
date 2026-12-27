@@ -380,12 +380,10 @@ on whether bwarea semantics are wanted at all (**A4**).
 - **The numbered audit findings A32–A68 and C12.** Read the entry before touching a
   function it names; several describe a value that looks right and is not. A55–A63 and
   **A22** wait for a decision, so don't fix those in passing.
-- **TRPL lifetimes are fitted against a misaligned model.** `build_irf_kernel` puts
-  the IRF peak at `ceil(window_before/dt)`; `convolve1d` reads zero delay at
-  `len(weights)//2`. At the default 0.3/2.0 ns windows every model curve is 0.852 ns
-  early. Nothing tests this path. **A24** — fix before trusting any `tau_rise` or
-  `tau_decay`, and correct `_build_lifetime_dictionary`'s docstring, which claims the
-  opposite, in the same change.
+- **The TRPL lifetime fit has no offset term and no agreed `alpha`.** The model is lined
+  up with the instrument response (**A24**), but a flat background still goes into the
+  longest lifetimes, and the default `t_range` and `tau_range` contradict each other
+  (**E23**). These are physics calls; don't pick a default.
 - `plot_diffusion_cloud` has ~30 parameters and returns `result` instead of its artists
   — the standing counter-example to *parameters earn their place*. New code must not
   copy it. (Its double-subtraction of the background is fixed; see **A5**.)

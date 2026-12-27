@@ -15,7 +15,6 @@ from dataclasses import dataclass
 import warnings
 
 import numpy as np
-from scipy.ndimage import convolve1d
 from scipy.optimize import curve_fit
 from scipy.signal import find_peaks
 
@@ -1484,7 +1483,8 @@ def build_irf_kernel(
     -------
     np.ndarray
         Kernel of length ``ceil(window_before/dt) + ceil(window_after/dt) + 1``,
-        centered on the IRF peak, normalized to unit sum.
+        normalized to unit sum.  Its highest sample is the IRF peak and stands for
+        zero delay; it is not the middle one unless the two windows are equal.
     """
     time, counts = np.asarray(time, float), np.asarray(counts, float)
     baseline = np.median(counts)
@@ -1504,24 +1504,36 @@ def _build_lifetime_dictionary(
     kernel   : np.ndarray,
 ) -> np.ndarray:
     """
-    Design matrix for :func:`fit_sparse_lifetime`.
+    Design matrix for :func:`fit_sparse_lifetime`, shape ``(n_t, n_tau)``.
 
     Column i is ``exp(-t/tau_i)`` for ``t >= 0`` (zero before that — the
     exponential switches on at the pulse), convolved with *kernel* and
     rescaled to unit peak height so that every column contributes on the
     same amplitude scale regardless of *tau_i*.
 
-    ``scipy.ndimage.convolve1d`` centers the kernel on each output sample;
-    unlike ``np.convolve(..., mode="full")[:n]``, this introduces no spurious
-    time shift, which matters because that shift would otherwise be
-    degenerate with (and bias) the fitted lifetimes themselves.
+    Zero delay is the kernel's highest sample, wherever in the kernel that is.  A
+    routine that takes the middle sample instead moves every column by the difference,
+    which the fit then absorbs into the lifetimes.
     """
-    # (n_t, n_tau): one IRF-convolved exponential column per candidate lifetime.
-    n = len(t)
-    X = np.zeros((n, len(tau_grid)))
-    for i, tau in enumerate(tau_grid):
-        decay = np.where(t >= 0, np.exp(-t / tau), 0.0)
-        X[:, i] = convolve1d(decay, kernel, mode="constant", cval=0.0)
+    n, peak = len(t), int(np.argmax(kernel))
+    after   = len(kernel) - 1 - peak               # kernel samples behind the peak
+
+    # The exponentials are evaluated past both ends of the window, by the reach of the
+    # kernel on each side.  Stopped at the window, the columns would be convolved with
+    # zeros there and droop towards an edge where the measured decay does not.
+    dt     = float(np.median(np.diff(t)))
+    t_wide = t[0] + dt * np.arange(-after, n + peak)              # (n_t + n_kernel - 1,)
+
+    # (n_t + n_kernel - 1, n_tau).  A negative time is replaced before the exponential
+    # is taken, since a short lifetime would overflow there.  The sample at the pulse
+    # itself may come out at -1e-17, and losing it would delay the onset by one bin.
+    decays = np.where(t_wide[:, None] >= -1e-6 * dt,
+                      np.exp(-np.clip(t_wide, 0, None)[:, None] / tau_grid), 0.0)
+
+    # "valid" keeps the n_t samples whose whole kernel lies on t_wide, and with the
+    # padding above, sample j of the result is at t[j].
+    X = np.column_stack([np.convolve(column, kernel, mode="valid")
+                         for column in decays.T])
     peak = X.max(axis=0)
     peak[peak == 0] = 1.0
     return X / peak
@@ -1588,7 +1600,8 @@ def fit_sparse_lifetime(
         Time axis, relative to the pulse arrival. Must already be
         pulse-relative (i.e. subtract the IRF peak time before calling) —
         the dictionary's exponentials are zero for ``t < 0``, so this is
-        what makes "before" vs. "after" the excitation meaningful.
+        what makes "before" vs. "after" the excitation meaningful. Evenly
+        spaced.
     y : np.ndarray
         Counts to fit. Not normalized internally — normalize beforehand
         (e.g. with :func:`~leman.processing.normalise_minmax`,
@@ -1597,7 +1610,7 @@ def fit_sparse_lifetime(
         absolute intensities.
     irf_kernel : np.ndarray
         Convolution kernel from :func:`build_irf_kernel`, built with the same
-        sample spacing as *t*.
+        sample spacing as *t*. Its highest sample is taken as zero delay.
     tau_grid : np.ndarray, optional
         Candidate lifetimes. Built as *n_tau* log-spaced points across
         *tau_range* when not given explicitly; pass this directly to reuse

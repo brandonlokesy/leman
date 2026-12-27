@@ -1206,7 +1206,7 @@ warning asserted absent. 729 tests pass.
 
 
 **A24. `build_irf_kernel` and `_build_lifetime_dictionary` disagree about where zero
-delay is.** **[verified by running]**
+delay is.** **[FIXED — 2026-12-27]** **[verified by running]**
 `build_irf_kernel` places the instrument-response peak at index
 `ceil(window_before/dt)` of the kernel it returns. `scipy.ndimage.convolve1d` always
 treats index `len(weights)//2` as zero delay. The two coincide only when *window_before*
@@ -1229,6 +1229,16 @@ spurious time shift, which matters because that shift would otherwise be degener
 (and bias) the fitted lifetimes themselves" — so it has to be corrected with the code. No
 test reaches `build_irf_kernel`, `fit_sparse_lifetime` or `fit_scan_lifetime`, which is
 why this survived.
+
+*Fixed* with the kernel's highest sample as zero delay, and with the exponentials evaluated
+past both ends of the window: `convolve1d` was also padding with zeros there, which bent
+each column down near the right edge. Known decays of 0.1, 0.5 and 1.0 ns seen through the
+measured IRF come back as 0.102, 0.506 and 1.032 at `alpha=1e-3`; before, 0.589, 4.539 and
+4.756. On the committed sweep at the notebook's settings the decay times go from
+1.41 / 1.66 / 1.04 ns to 0.25 / 0.21 / 0.19 ns and **no rise component is found**, where
+the notebook reports rises of 0.04–0.14 ns; `right1` and `right2` go from 0.135 and 0.156 ns
+to 0.040 and 0.028 ns. Its rise-versus-distance section rests on the old numbers. What the
+model still lacks (an offset term, a scale for `alpha`) is recorded separately.
 
 **A25. `RamanMap` can plot uninitialised memory as data.**
 **[FIXED — 2026-08-25]** **[verified by running]**
@@ -2955,8 +2965,8 @@ the package. Confirmed by reverting: it fails against the pre-fix code.
 The second is the other half, and is the reason this is not simply a deletion: a lazy
 import that is never exercised is a `NameError` waiting to happen, and nothing else in the
 suite calls `fit_sparse_lifetime`. It is a smoke test only — that the call completes and
-returns a `SparseLifetimeResult` — and makes no claim about the lifetimes, which are
-fitted against a model misaligned with the data until **A24** is fixed.
+returns a `SparseLifetimeResult` — and makes no claim about the lifetimes, which
+`tests/test_fitting_lifetime.py` covers (**A24**).
 
 **E23. `fit_scan_lifetime`'s two defaults contradict each other.**
 `t_range=(-0.2, 1.3)` gives a 1.5 ns fit window while `tau_range=(1e-3, 5.0)` puts
