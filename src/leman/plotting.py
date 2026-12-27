@@ -2954,7 +2954,7 @@ class NormalizedSpectrumPanel(AnimationPanel):
     Parameters
     ----------
     scan : ACSpectralSweep (or any object exposing ``energy``/
-        ``wavelength`` plus ``best_energy_spectra``/``spectra`` of shape
+        ``wavelength`` plus ``best_energy_spectra``/``best_spectra`` of shape
         ``(n_pixels, n_sweeps)``)
     x_axis : {"energy", "wavelength"}
     secondary_x_axis : bool
@@ -2975,7 +2975,7 @@ class NormalizedSpectrumPanel(AnimationPanel):
         run once per spectrum before either the colour metric or the
         normalized curve is computed, so both reflect the same smoothed
         data rather than two disagreeing versions of it. ``smooth_window=None``
-        skips smoothing.
+        (default) applies no smoothing.
     colorbar_label : str
         Ignored when ``cmap=None``. Labelled as the *peak* of each frame,
         not the trace's own intensity scale: the colour (and this colorbar)
@@ -3016,7 +3016,7 @@ class NormalizedSpectrumPanel(AnimationPanel):
         x_axis           : str   = "energy",
         secondary_x_axis : bool  = False,
         cmap             : str   = "inferno",
-        smooth_window          = 11,
+        smooth_window          = None,
         smooth_poly      : int  = 3,
         colorbar_label   : str  = "Peak intensity (counts)",
         sweep_attrs             = None,
@@ -3048,18 +3048,18 @@ class NormalizedSpectrumPanel(AnimationPanel):
     def n_frames(self) -> int:
         return self.scan.n_sweeps
 
-    def init_artists(self, ax, n_frames: int) -> None:
+    def init_artists(self, ax, frames) -> None:
         x, xlabel = _resolve_x_axis(self.scan, self.x_axis)
-        y_full = (self.scan.best_energy_spectra if self.x_axis == "energy"
-                  else self.scan.spectra)
-        raw = np.asarray(y_full[:, :n_frames], dtype=float)
+        # Every array stays full length and is read at the frame's own index, so a
+        # window or a reordering needs nothing here, and the colour scale spans the
+        # whole scan whichever frames are shown.
+        y = np.asarray(_resolve_spectra(self.scan, "best", self.x_axis), dtype=float)
+        y = processing.maybe_smooth(y, self.smooth_window, self.smooth_poly, axis=0)
 
-        raw = processing.maybe_smooth(raw, self.smooth_window, self.smooth_poly, axis=0)
-
-        self._peaks      = raw.max(axis=0)
-        self._normalized = processing.normalise_minmax(raw, axis=0)
-        self._sweep_vals = [np.asarray(getattr(self.scan, attr))[:n_frames]
-                             for attr in self.sweep_attrs]
+        self._peaks      = y.max(axis=0)
+        self._normalized = processing.normalise_minmax(y, axis=0)
+        self._sweep_vals = [np.asarray(getattr(self.scan, attr))
+                            for attr in self.sweep_attrs]
 
         # A previous init_artists call (re-using this panel instance) would
         # otherwise leave its colorbar in place, stacking a second one onto
@@ -3097,11 +3097,10 @@ class NormalizedSpectrumPanel(AnimationPanel):
             secax = ax.secondary_xaxis("top", functions=(convert, convert))
             secax.set_xlabel(other_label)
 
+        first = frames[0]
+        (self._line,) = ax.plot(x, self._normalized[:, first])
         if self.cmap is not None:
-            (self._line,) = ax.plot(x, self._normalized[:, 0],
-                                     color=self.cmap(self._norm(self._peaks[0])))
-        else:
-            (self._line,) = ax.plot(x, self._normalized[:, 0])
+            self._line.set_color(self.cmap(self._norm(self._peaks[first])))
 
     def update(self, frame: int) -> tuple:
         self._line.set_ydata(self._normalized[:, frame])
@@ -3126,7 +3125,8 @@ class TrimmedImageSequence:
 
     Useful when a sequence needs trimming (e.g. one extra frame at the end
     relative to a paired spectral sweep) or reordering, without loading
-    anything twice: :meth:`load_frame` is forwarded to *base_scan* by index.
+    anything twice: :meth:`load_frame` and :meth:`load_frame_bg` are forwarded to
+    *base_scan* by index, and its ``laser_ref`` and ``bg_region`` are carried over.
 
     Parameters
     ----------
@@ -3145,6 +3145,7 @@ class TrimmedImageSequence:
         self._base     = base_scan
         self._indices  = list(frame_indices)
         self.laser_ref = getattr(base_scan, "laser_ref", None)
+        self.bg_region = getattr(base_scan, "bg_region", None)
 
     @property
     def n_frames(self) -> int:
@@ -3153,87 +3154,8 @@ class TrimmedImageSequence:
     def load_frame(self, idx: int):
         return self._base.load_frame(self._indices[idx])
 
-
-class GridImageSequence:
-    """
-    A pre-built ``(height, width, n_frames)`` stack, presented as an
-    :class:`ImageSequencePanel`-compatible sequence.
-
-    For a stack already reshaped or reordered outside any loader — e.g.
-    :meth:`~leman.loaders._Sweep.as_image_grid` followed
-    by :func:`~leman.processing.reorder_grid` — rather than one
-    that still has a ``load_frame`` of its own to forward to, which is what
-    :class:`TrimmedImageSequence` is for.
-
-    Parameters
-    ----------
-    frames : np.ndarray, shape (height, width, n_frames)
-    laser_ref : ACLaserRefImg, optional
-    """
-
-    def __init__(self, frames, laser_ref=None):
-        self._frames   = frames
-        self.laser_ref = laser_ref
-
-    @property
-    def n_frames(self) -> int:
-        return self._frames.shape[-1]
-
-    def load_frame(self, idx: int):
-        return self._frames[:, :, idx]
-
-
-class GridSweep:
-    """
-    A spectral sweep's frames, reordered outside any loader, presented as a
-    :class:`NormalizedSpectrumPanel`-compatible scan.
-
-    For per-frame arrays already reshaped or reordered — e.g. via
-    :meth:`~leman.loaders._Sweep.as_grid` followed by
-    :func:`~leman.processing.reorder_grid` — since the original
-    sweep object's own arrays are in the wrong order for that reordering to
-    apply to directly.
-
-    Parameters
-    ----------
-    base_scan : object exposing ``energy``/``wavelength``
-        Source of the axes, which do not depend on frame order and so are
-        taken as-is.
-    best_energy_spectra : np.ndarray, shape (n_pixels, n_frames), optional
-        Needed for a :class:`NormalizedSpectrumPanel` built with the default
-        ``x_axis="energy"``.
-    spectra : np.ndarray, shape (n_pixels, n_frames), optional
-        Needed only for ``x_axis="wavelength"``.
-    **sweep_attrs
-        Per-frame arrays, already reordered to match *best_energy_spectra*,
-        exposed under their given names — e.g. ``scanner_x=...`` for a
-        :class:`NormalizedSpectrumPanel`'s ``sweep_attrs=["scanner_x"]``.
-
-    Raises
-    ------
-    ValueError
-        If neither *best_energy_spectra* nor *spectra* is given — there
-        would then be no way to know ``n_sweeps``.
-    """
-
-    def __init__(self, base_scan, best_energy_spectra=None, spectra=None, **sweep_attrs):
-        self.energy    = base_scan.energy
-        self.wavelength = base_scan.wavelength
-
-        sized = best_energy_spectra if best_energy_spectra is not None else spectra
-        if sized is None:
-            raise ValueError(
-                "GridSweep needs best_energy_spectra, spectra, or both, to "
-                "know n_sweeps."
-            )
-        self.n_sweeps = sized.shape[-1]
-
-        if best_energy_spectra is not None:
-            self.best_energy_spectra = best_energy_spectra
-        if spectra is not None:
-            self.spectra = spectra
-        for name, value in sweep_attrs.items():
-            setattr(self, name, value)
+    def load_frame_bg(self, idx: int):
+        return self._base.load_frame_bg(self._indices[idx])
 
 
 # Map output file extensions to the Matplotlib animation writer that handles
@@ -3823,9 +3745,8 @@ def trim_to_sweep_count(image_scan, n_sweeps: int, auto_trim: bool = True):
         If ``image_scan`` has more frames than *n_sweeps*, wrap it in a
         :class:`TrimmedImageSequence` keeping only the first *n_sweeps*, with
         a ``UserWarning`` naming how many frames were dropped. ``False``
-        returns *image_scan* unchanged, so a caller that requires an exact
-        match (e.g. :meth:`~.ACSpectralSweep.as_image_grid`) raises its
-        own, more specific error instead.
+        returns *image_scan* unchanged, leaving a caller that requires an exact
+        match to refuse it.
 
     Returns
     -------
@@ -3844,7 +3765,7 @@ def trim_to_sweep_count(image_scan, n_sweeps: int, auto_trim: bool = True):
             UserWarning, stacklevel=2,
         )
         return TrimmedImageSequence(image_scan, range(n_sweeps))
-    return image_scan  # let as_image_grid raise its own, more specific error
+    return image_scan  # the caller knows what the mismatch means
 
 
 def animate_wl_pl_spectra_grid(
@@ -3915,56 +3836,57 @@ def animate_wl_pl_spectra_grid(
         An image sequence with more frames than ``scan.n_sweeps`` is trimmed
         to the first ``scan.n_sweeps`` — the AttoCube exporter can write one
         frame more than its paired sweep — with a ``UserWarning``
-        naming how many frames were dropped. ``False`` raises instead, via
-        :meth:`~.ACSpectralSweep.as_image_grid`'s own error.
+        naming how many frames were dropped. ``False`` raises instead.
     save : str, optional
         As :func:`animate_wl_pl_spectra`.
     **engine_kwargs
         Forwarded to :func:`animate_panels` (e.g. ``interval_ms``, ``writer``).
+        Not ``frames=``, which the traversal arguments set.
 
     Returns
     -------
     fig, anim
+        The frame counter names each frame by its index in the files, so it runs
+        out of order when the traversal does.
+
+    Raises
+    ------
+    ValueError
+        If *scan* declares no nest, or an image sequence does not carry one frame
+        per sweep point.
 
     See Also
     --------
     animate_wl_pl_spectra : the flat-sweep counterpart.
     """
-    laser_style = laser_style or {}
-    # NormalizedSpectrumPanel itself accepts sweep_units as a single string or a
-    # per-attribute list -- only sweep_attrs needs expanding here, to index
-    # axis_grids below.
-    sweep_attrs = [sweep_attrs] if isinstance(sweep_attrs, str) else list(sweep_attrs)
-    order_kwargs = dict(inner_axis=inner_axis, reverse_fast=reverse_fast, reverse_slow=reverse_slow)
-
-    spectra_key  = "best_energy_spectra" if x_axis == "energy" else "spectra"
-    spectra_grid = scan.as_grid(getattr(scan, spectra_key))
-    axis_grids   = {attr: scan.as_grid(np.asarray(getattr(scan, attr))) for attr in sweep_attrs}
+    # The sweep points' own indices, laid on the nest and read back in the order
+    # asked for.  Every panel keeps its scan as loaded and is handed these, so an
+    # image, its spectrum and its position label cannot be reordered differently.
+    order = processing.reorder_grid(
+        scan.as_grid(np.arange(scan.n_sweeps)),
+        inner_axis=inner_axis, reverse_fast=reverse_fast, reverse_slow=reverse_slow,
+    )
 
     panels = []
     for image_scan, title, cmap in ((wl, wl_title, wl_cmap), (pl, pl_title, pl_cmap)):
         if image_scan is None:
             continue
         image_scan = trim_to_sweep_count(image_scan, scan.n_sweeps, auto_trim)
-        image_grid = scan.as_image_grid(image_scan)
+        if image_scan.n_frames != scan.n_sweeps:
+            raise ValueError(
+                f"the {title!r} sequence has {image_scan.n_frames} frames and the "
+                f"sweep has {scan.n_sweeps} points; frame i is shown with point i, "
+                f"so the two counts have to match."
+            )
         panels.append(ImageSequencePanel(
-            GridImageSequence(processing.reorder_grid(image_grid, **order_kwargs),
-                               laser_ref=getattr(image_scan, "laser_ref", None)),
-            title=title, cmap=cmap, **laser_style,
-        ))
+            image_scan, title=title, cmap=cmap, **(laser_style or {})))
 
     panels.append(NormalizedSpectrumPanel(
-        GridSweep(
-            scan,
-            **{spectra_key: processing.reorder_grid(spectra_grid, **order_kwargs)},
-            **{attr: processing.reorder_grid(grid, **order_kwargs)
-               for attr, grid in axis_grids.items()},
-        ),
-        x_axis=x_axis, secondary_x_axis=secondary_x_axis,
+        scan, x_axis=x_axis, secondary_x_axis=secondary_x_axis,
         sweep_attrs=sweep_attrs, sweep_units=sweep_units,
     ))
 
-    return animate_panels(panels, save=save, **engine_kwargs)
+    return animate_panels(panels, frames=order, save=save, **engine_kwargs)
 
 
 # ---------------------------------------------------------------------------

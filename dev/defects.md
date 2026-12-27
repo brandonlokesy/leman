@@ -1292,7 +1292,8 @@ whole run.
 2026-12-27; the fix landed without this entry being updated.
 
 **A27. `NormalizedSpectrumPanel` smooths by default, and `animate_wl_pl_spectra_grid`
-cannot turn it off.**
+cannot turn it off.** **[FIXED — 2026-12-27]** by the default: `smooth_window=None`. The
+grid function still has no `spectrum_style` door and still returns no panels.
 The panel defaults `smooth_window=11`, so Savitzky-Golay smoothing runs unless a caller
 sets it to `None`. `animate_wl_pl_spectra_grid` constructs the panel itself and exposes no
 `spectrum_style` door, so through that entry point every spectrum in the animation is
@@ -1533,8 +1534,8 @@ threshold is taken on the pedestal and the "cloud" is the whole frame: 261121 px
 tuples in place of slices indexes two pixels; a region off the frame returns all NaN.
 *Fix:* validate once, in `processing._apply_bg_region`.
 
-**A42. `animate_wl_pl_spectra_grid` always raises.** — *open*
-**S2** **[verified by running]** `NormalizedSpectrumPanel.init_artists` still expects a
+**A42. `animate_wl_pl_spectra_grid` always raises.**
+**[FIXED — 2026-12-27]** **S2** **[verified by running]** `NormalizedSpectrumPanel.init_artists` still expects a
 frame count where `animate_panels` passes the list of frames, so the panel has never been
 drawn. Behind the crash are four quieter faults: it draws raw spectra on the wavelength
 axis whatever was loaded, smooths by default (**A27**), numbers frames by position, and

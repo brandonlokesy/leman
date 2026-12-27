@@ -3320,7 +3320,8 @@ class _Sweep:
         ----------
         image_scan : object exposing ``n_frames`` and ``load_frame(idx)``
             E.g. :class:`ACImgSweep`, or anything else
-            :class:`~leman.plotting.ImageSequencePanel` accepts.
+            :class:`~leman.plotting.ImageSequencePanel` accepts.  Frames are
+            background-subtracted when it was loaded with a ``bg_region=``.
 
         Returns
         -------
@@ -3333,7 +3334,7 @@ class _Sweep:
             If no nest was declared, or if ``image_scan.n_frames`` does not
             equal :attr:`n_sweeps` — see :meth:`as_grid`.
         """
-        frames = [image_scan.load_frame(i) for i in range(image_scan.n_frames)]
+        frames = [_resolve_frame(image_scan, i) for i in range(image_scan.n_frames)]
         height, width = frames[0].shape
         flat = np.stack(frames, axis=-1).reshape(height * width, image_scan.n_frames)
         return self.as_grid(flat).reshape(height, width, *self.nesting.shape)

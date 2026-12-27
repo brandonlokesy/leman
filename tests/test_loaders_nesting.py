@@ -679,6 +679,18 @@ def test_as_image_grid_reshapes_a_stack_of_frames(nested):
             assert np.all(grid[:, :, slow, fast] == flat_index)
 
 
+def test_as_image_grid_uses_the_background_the_images_declare(nested):
+    class _Corrected(_FakeImageScan):
+        bg_region = (slice(0, 1), slice(0, 1))
+
+        def load_frame_bg(self, idx):
+            return self._frames[idx] - 100.0
+
+    frames = [np.full((2, 3), 100.0 + i) for i in range(N_SWEEPS)]
+    grid   = nested.as_image_grid(_Corrected(frames))
+    assert np.array_equal(grid[0, 0].ravel(), np.arange(N_SWEEPS))
+
+
 def test_as_image_grid_refuses_a_frame_count_mismatch(nested):
     frames = [np.zeros((2, 3)) for _ in range(N_SWEEPS + 1)]  # one too many
     with pytest.raises(ValueError, match="last axis"):
