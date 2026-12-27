@@ -217,6 +217,33 @@ def test_unknown_dtype_is_refused(tmp_path):
             tmp_path / "img.csv", out=tmp_path, dtype="int8")
 
 
+@pytest.mark.parametrize("value", [70000.0, -1.0, np.nan, np.inf])
+def test_a_forced_type_refuses_a_value_it_cannot_hold(value):
+    # The cast itself never complains: 70000 comes out as 4464 and -1 as 65535.
+    image = np.full((3, 4), 5.0)
+    image[1, 2] = value
+    with pytest.raises(ValueError, match="uint16"):
+        converters._as_image_dtype(image, "uint16")
+
+
+@pytest.mark.parametrize("value", [2.0 ** 33, np.nan, np.inf])
+def test_auto_keeps_what_no_integer_type_can_hold_as_a_float(value):
+    image = np.full((3, 4), 5.0)
+    image[1, 2] = value
+    out = converters._as_image_dtype(image, "auto")
+    assert out.dtype == np.float32
+    assert np.array_equal(out, image.astype(np.float32), equal_nan=True)
+
+
+def test_the_largest_values_of_each_type_survive():
+    for dtype in ("uint16", "uint32"):
+        top = np.iinfo(dtype).max
+        image = np.array([[0.0, top], [1.0, 2.0], [3.0, 4.0]])
+        for asked in (dtype, "auto"):
+            out = converters._as_image_dtype(image, asked)
+            assert out.dtype == np.dtype(dtype) and out.max() == top
+
+
 # ---------------------------------------------------------------------------
 # Where output lands
 # ---------------------------------------------------------------------------

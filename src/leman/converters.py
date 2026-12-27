@@ -132,10 +132,6 @@ _KIND_ARTICLE = {
     "spectral": "a spectral export CSV",
 }
 
-# Largest value uint16 holds.  Integer counts above it need uint32, because
-# float32 cannot represent every integer past 2**24.
-_U16_MAX = 65535
-
 # Suffixes that make an `out=` one filename.  Everything this module writes, and
 # nothing else: see _names_a_file.
 _OUTPUT_SUFFIXES = (".tif", ".tiff") + _HDF5_SUFFIXES
@@ -424,10 +420,11 @@ def _as_image_dtype(arr: np.ndarray, dtype: str) -> np.ndarray:
     Cast an image array for TIFF output.
 
     ``dtype="auto"`` keeps integer counts exactly — ``uint16`` up to 65535 and
-    ``uint32`` above it — and falls back to ``float32`` for anything else.  That
-    fallback is a **narrowing**: the CSV is read as ``float64``, so a non-integer
-    or negative image loses precision.  Force ``"float32"`` knowingly, or keep the
-    CSV.
+    ``uint32`` up to 4294967295 — and falls back to ``float32`` for anything else,
+    missing pixels included.  That fallback is a **narrowing**: the CSV is read as
+    ``float64``, so a non-integer or negative image loses precision.  Force
+    ``"float32"`` knowingly, or keep the CSV.  Forcing an integer type drops the
+    fractional part.
 
     Parameters
     ----------
@@ -442,23 +439,35 @@ def _as_image_dtype(arr: np.ndarray, dtype: str) -> np.ndarray:
     Raises
     ------
     ValueError
-        If *dtype* is not one of the four.
+        If *dtype* is not one of the four, or is an integer type that cannot hold
+        a value in *arr*.
     """
+    def fits(name) -> bool:
+        # astype wraps an out-of-range value and turns NaN into 0, both without a
+        # word, so the range is checked here.  False for NaN: it compares False.
+        return bool(np.all((arr >= 0) & (arr <= np.iinfo(name).max)))
+
     if dtype == "auto":
-        finite = arr[np.isfinite(arr)]
-        # An all-NaN frame has no integers to preserve, so it takes the float
-        # branch rather than casting NaN to an unsigned type.
-        is_count = bool(finite.size) and bool(
-            np.all(finite >= 0) and np.all(finite == np.round(finite))
-        )
-        if is_count:
-            return arr.astype(np.uint16 if finite.max() <= _U16_MAX else np.uint32)
+        # Narrowest first.  float32 cannot represent every integer past 2**24,
+        # which is why counts too large for uint16 go to uint32 and not to it.
+        for name in ("uint16", "uint32"):
+            if fits(name) and np.all(arr == np.round(arr)):
+                return arr.astype(name)
         return arr.astype(np.float32)
-    if dtype in _DTYPES[1:]:
-        return arr.astype(dtype)
-    raise ValueError(
-        f"Unsupported image dtype '{dtype}'. Choose from: {list(_DTYPES)}."
-    )
+    if dtype not in _DTYPES:
+        raise ValueError(
+            f"Unsupported image dtype '{dtype}'. Choose from: {list(_DTYPES)}."
+        )
+    if dtype != "float32" and not fits(dtype):
+        n_missing = int(np.count_nonzero(~np.isfinite(arr)))
+        raise ValueError(
+            f"This image does not fit in {dtype}, which holds 0 to "
+            f"{np.iinfo(dtype).max}: its values run from {np.nanmin(arr):g} to "
+            f"{np.nanmax(arr):g}"
+            + (f", with {n_missing} missing or infinite" if n_missing else "")
+            + ". Pass dtype='auto' to keep them, or 'float32'."
+        )
+    return arr.astype(dtype)
 
 
 # ---------------------------------------------------------------------------

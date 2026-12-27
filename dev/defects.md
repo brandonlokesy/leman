@@ -1515,7 +1515,8 @@ stacker treat any suffix as a file extension, so `out="converted/T_4.2K"` sends 
 export in a folder to one path. With `overwrite=True` the last one survives and the run
 reports success. *Fix:* only the suffixes this package writes name a file.
 
-**A39. Image conversion wraps values that do not fit.** — *open* **S3**
+**A39. Image conversion wraps values that do not fit.**
+**[FIXED — 2026-12-27]** **S3**
 **[verified by running]** `converters._as_image_dtype` casts without looking: 70000 as
 `uint16` is 4464, and −1 is 65535. `"auto"` does the same above `uint32`. *Fix:* a forced
 type refuses; `"auto"` falls back to `float32`.
