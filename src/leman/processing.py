@@ -35,10 +35,13 @@ def normalise_peak(spectra: np.ndarray, axis: int = 0) -> np.ndarray:
     Returns
     -------
     np.ndarray
-        Normalised spectra. Sweeps with zero max are left as-is.
+        Normalised spectra. Sweeps with zero max are left as-is. ``NaN`` pixels
+        stay ``NaN`` and do not affect the rest of their spectrum.
     """
     spectra = np.asarray(spectra, float)
-    peak = spectra.max(axis=axis, keepdims=True)
+    # fmax/fmin return the other operand when one is NaN, so the reduction skips
+    # missing pixels, and an all-NaN sweep stays NaN without a warning.
+    peak = np.fmax.reduce(spectra, axis=axis, keepdims=True)
     peak[peak == 0] = 1.0
     return spectra / peak
 
@@ -62,10 +65,12 @@ def normalise_minmax(spectra: np.ndarray, axis: int = 0) -> np.ndarray:
     -------
     np.ndarray
         Normalised spectra. Sweeps with zero range (max == min) are left as-is.
+        ``NaN`` pixels stay ``NaN`` and do not affect the rest of their spectrum.
     """
     spectra = np.asarray(spectra, float)
-    lo = spectra.min(axis=axis, keepdims=True)
-    span = spectra.max(axis=axis, keepdims=True) - lo
+    # fmin/fmax skip NaN; see normalise_peak.
+    lo = np.fmin.reduce(spectra, axis=axis, keepdims=True)
+    span = np.fmax.reduce(spectra, axis=axis, keepdims=True) - lo
     span[span == 0] = 1.0
     return (spectra - lo) / span
 

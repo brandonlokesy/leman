@@ -988,12 +988,13 @@ is physics.
         │
         │   signal = spectra_cr if repaired else spectra
         ▼  (wavelength space)
-   bg_region_nm  → subtract_background
-   bg_spectrum   → subtract_spectrum
+   bg_spectrum   → subtract_spectrum       ┐ _subtract_backgrounds, for the
+   bg_region_nm  → subtract_background     ┘ sample and the reference alike
         │
         ├──► spectra_bg  ──────────────────────►  energy_spectra_bg
         │
-        └──► reference= → spectral_contrast(corrected, reference)
+        └──► spectral_contrast(corrected, contrast_reference)
+                 │        contrast_reference = reference_scale × (reference − backgrounds)
                  └──► contrast, energy_contrast   (Jacobian NEVER applied)
 ```
 
@@ -1017,7 +1018,9 @@ The four rules encoded in that diagram:
    with no background supplied.
 
 3. **Background off both arrays before the ratio.** A pedestal in either biases a
-   contrast non-linearly.
+   contrast non-linearly. The measured spectrum comes off first and the window mean is
+   read from what remains, so giving both removes one pedestal once. `scan.reference`
+   stays as supplied. See `dev/decisions/0043`.
 
 4. **The Jacobian is never applied to the contrast**, whatever `apply_jacobian` says.
    `(S·λ²/hc)/(R·λ²/hc) = S/R` exactly — it cancels identically, and applying it to

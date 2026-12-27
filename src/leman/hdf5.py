@@ -97,14 +97,15 @@ arrays on the file's own axis, in the same units as the signal, and not
 descriptions of the measurement.  The two scalars that qualify a reference,
 ``contrast_mode`` and ``scale_applied``, are attributes **of the reference
 dataset**, so the factor a contrast depends on travels with the array it applies
-to.  ``scale_applied`` records a scaling already present in the stored values.
+to.  ``scale_applied`` records a scaling already present in the stored values,
+which :func:`read_sweep` takes back out.
 
 Both are stored as **arrays rather than paths**, so the archive stands alone once
 the substrate CSV has moved: a contrast can be rebuilt from the ``.h5`` by passing
-``reference=scan.source_metadata["reference"]`` back in, which keeps the
-not-replayed rule while losing nothing.  Do not pass ``reference_scale`` alongside
-it — the stored values already carry that factor, and supplying it again applies
-it twice.
+``reference=scan.source_metadata["reference"]`` back in, together with the recorded
+``reference_scale`` and background, which keeps the not-replayed rule while losing
+nothing.  The reference comes back as it was measured, with neither the scale nor a
+background applied.
 
 Functions
 ---------
@@ -403,12 +404,13 @@ def write_sweep(
                 # Both scalars qualify this one array, so they hang off it rather
                 # than off /metadata: an unmatched exposure biases a contrast, and
                 # the factor that accounts for it is worthless separated from the
-                # values it was applied to.  scan.reference already carries the
-                # scaling (loaders applies it at construction), so the name says
-                # applied — a reader must not multiply by it again.
+                # values it was applied to.  The file has always held the scaled
+                # values, so scan.reference — unscaled — is multiplied on the way
+                # out and read_sweep divides on the way back.
                 ref = aux["reference"]
                 ref.attrs["contrast_mode"] = scan.contrast_mode
                 if scan.reference_scale is not None:
+                    ref[...] = ref[()] * float(scan.reference_scale)
                     ref.attrs["scale_applied"] = float(scan.reference_scale)
 
         # Axis dataset named for the physical quantity it holds, so `h5ls` says
@@ -486,8 +488,9 @@ def read_sweep(path) -> dict:
             channel-to-gate mapping, or ``None`` if the writer never declared
             one), plus the writing session's
             ``apply_jacobian``, ``bg_region_nm`` / ``bg_region_ns``,
-            ``cosmic_rays``, ``bg_spectrum``, ``reference`` and ``source_files``
-            as provenance.
+            ``cosmic_rays``, ``bg_spectrum``, ``reference``, ``reference_scale``
+            and ``source_files`` as provenance.  ``reference`` is the spectrum as
+            measured, before that scale.
 
     Raises
     ------
@@ -567,10 +570,13 @@ def read_sweep(path) -> dict:
             if "reference" in aux:
                 ref = aux["reference"].attrs
                 metadata["contrast_mode"] = _as_str(ref.get("contrast_mode"))
-                # Already folded into the stored values; reported so the archive
-                # says what was done, not so a reader can apply it.
+                # Folded into the stored values, so take it back out: the caller
+                # gets the measured spectrum and the factor, each under the name of
+                # the constructor argument that accepts it.
                 if "scale_applied" in ref:
-                    metadata["reference_scale"] = float(ref["scale_applied"])
+                    scale = float(ref["scale_applied"])
+                    metadata["reference"]       = metadata["reference"] / scale
+                    metadata["reference_scale"] = scale
 
         # Drop keys the file did not record so the loader's "argument > file >
         # default" resolution sees an absence, not an explicit None.

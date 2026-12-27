@@ -439,7 +439,20 @@ def test_reference_attrs_come_back_as_provenance(tmp_path):
     meta = hdf5.read_sweep(scan.to_hdf5(tmp_path / "rc.h5"))["metadata"]
     assert meta["contrast_mode"]   == "contrast"
     assert meta["reference_scale"] == 2.0
-    assert np.allclose(meta["reference"], ref * 2.0)
+    # Handed back as it was measured, so passing both on again applies the factor once.
+    assert np.allclose(meta["reference"], ref)
+
+
+def test_a_scaled_contrast_is_rebuilt_from_the_archive(tmp_path):
+    csv = tmp_path / "scan.csv"
+    make_spectral_csv(csv)
+    declared = dict(reference=np.linspace(50.0, 60.0, 10), reference_scale=2.0,
+                    bg_spectrum=np.full(10, 2.0))
+    scan = ACSpectralSweep(str(csv), spectra_type="RC", **declared)
+    out  = scan.to_hdf5(tmp_path / "rc.h5")
+    kept = ACSpectralSweep(out).source_metadata
+    again = ACSpectralSweep(out, **{name: kept[name] for name in declared})
+    assert np.allclose(again.contrast, scan.contrast)
 
 
 def test_older_major_format_version_is_refused(scan, tmp_path):

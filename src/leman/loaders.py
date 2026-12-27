@@ -3999,7 +3999,35 @@ class _SpectralSweep(_Sweep):
         Called before the sweep axis is bound, because resolving an auxiliary
         spectrum can fail on a grid mismatch and that is the more useful error
         of the two to see first.
+
+        Raises
+        ------
+        ValueError
+            If an auxiliary spectrum is not on this scan's wavelength axis, if
+            *reference_scale* is not a positive finite number, or if
+            *bg_spectrum* is given with a reference that has already had a
+            background taken off it.
         """
+        if reference_scale is not None and not (
+                np.isfinite(reference_scale) and reference_scale > 0):
+            raise ValueError(
+                f"reference_scale must be a positive number, got "
+                f"{reference_scale!r}. It multiplies the reference before the "
+                f"contrast divides by it, so zero or a negative value leaves no "
+                f"pixel to divide by."
+            )
+        # A SingleSpectrum loaded with a window of its own has no pedestal left,
+        # so a measured background would take the reference below zero.  The
+        # window route needs no such check: a second window mean is zero.
+        if bg_spectrum is not None and getattr(reference, "spectra_bg",
+                                               None) is not None:
+            raise ValueError(
+                "reference is already background-subtracted, and bg_spectrum "
+                "would be subtracted from it a second time. Load the reference "
+                "without bg_region_nm / bg_region_eV: every background given to "
+                "this scan is taken off the reference as well."
+            )
+
         self.apply_jacobian  = apply_jacobian
         self.contrast_mode   = contrast
         self.reference_scale = reference_scale
@@ -4007,9 +4035,29 @@ class _SpectralSweep(_Sweep):
         # Auxiliary spectra, resolved onto this scan's own wavelength grid.
         self.bg_spectrum = self._resolve_aux_spectrum(bg_spectrum, "bg_spectrum")
         self.reference   = self._resolve_aux_spectrum(reference, "reference")
-        if self.reference is not None and reference_scale is not None:
-            self.reference = self.reference * float(reference_scale)
 
+    def _subtract_backgrounds(self, counts: np.ndarray) -> np.ndarray:
+        """
+        Take every declared background off *counts*, shape ``(n_pixels, n)``.
+
+        One function for the sample and the reference, so the two halves of a
+        contrast cannot be corrected differently.  The measured spectrum goes
+        first and the window mean is then read off **what remains**: measured the
+        other way round, the window still holds the pedestal that *bg_spectrum*
+        is about to remove, and it comes off twice.
+
+        Returns *counts* itself when no background was declared.
+        """
+        if self.bg_spectrum is not None:
+            counts = processing.subtract_spectrum(counts, self.bg_spectrum, axis=0)
+        if self.bg_region_nm is not None:
+            counts = subtract_background(
+                counts,
+                bg_region = self.bg_region_nm,
+                x         = self.wavelength,
+                axis      = 0,
+            )
+        return counts
 
     def _build_correction_ladder(
         self, cosmic_rays, bg_region_nm, bg_region_eV, *, stacklevel: int,
@@ -4124,23 +4172,11 @@ class _SpectralSweep(_Sweep):
                 self.spectra_cr, self.wavelength, _sort_idx, apply_jacobian
             )
 
-        # --- Wavelength-space corrections, in the order the physics requires ---
-        # 1. the bg_region window mean
-        # 2. a measured background spectrum.
-        # Both must precede any ratio: a pedestal in either array biases a contrast
-        # non-linearly, and both must precede the Jacobian (a flat pedestal B
-        # becomes B·λ²/hc — curved, not flat — in energy space).
-        corrected = signal
-        if self.bg_region_nm is not None:
-            corrected = subtract_background(
-                corrected,
-                bg_region = self.bg_region_nm,
-                x         = self.wavelength,
-                axis      = 0,
-            )
-        if self.bg_spectrum is not None:
-            corrected = processing.subtract_spectrum(
-                corrected, self.bg_spectrum, axis=0)
+        # --- Wavelength-space corrections ---------------------------------------
+        # Ahead of the ratio, because a pedestal in either array biases a contrast
+        # non-linearly, and ahead of the Jacobian, because a flat pedestal B
+        # becomes B·λ²/hc — curved, not flat — in energy space.
+        corrected = self._subtract_backgrounds(signal)
 
         # The background rung, on both axes.  Compared against `signal`, not
         # `spectra`, so a cosmic-ray repair on its own does not masquerade as a
@@ -4160,9 +4196,17 @@ class _SpectralSweep(_Sweep):
             self.contrast = None
             self.energy_contrast = None
             self.reference_guarded = None
+            self.contrast_reference = None
         else:
+            # The same backgrounds off the reference, then the exposure factor:
+            # k·(R − B), not k·R − B.  The pedestal belongs to the detector, so it
+            # does not grow with the exposure that k accounts for.
+            # [:, None] / [:, 0]: one column, so both arrays take the same path.
+            scale = 1.0 if self.reference_scale is None else float(self.reference_scale)
+            self.contrast_reference = scale * self._subtract_backgrounds(
+                self.reference[:, None])[:, 0]
             self.contrast, self.reference_guarded = processing.spectral_contrast(
-                corrected, self.reference, mode=contrast, axis=0,
+                corrected, self.contrast_reference, mode=contrast, axis=0,
             )
             # The Jacobian is NOT applied here, whatever apply_jacobian says:
             # (S·λ²/hc)/(R·λ²/hc) = S/R, so it cancels identically in a ratio.
@@ -4697,9 +4741,14 @@ class ACSpectralSweep(_SpectralSweep):
         Reference spectrum against which to form a **contrast** — for
         reflectance, the bare-substrate measurement.  Supplying it is what opts
         into :attr:`contrast` / :attr:`energy_contrast`; nothing is computed
-        otherwise.  Background-corrected first if *bg_spectrum* is also given.
+        otherwise.  Give it **as measured**: *bg_region_nm* / *bg_region_eV* and
+        *bg_spectrum* are taken off the reference exactly as they are off the
+        sample, because a pedestal left in either one biases the ratio.  A
+        *cosmic_rays* repair is not applied to it.
     reference_scale : float, optional
-        Multiplies *reference* before the contrast is formed.  Needed when the
+        Multiplies the background-corrected *reference* before the contrast is
+        formed, so the detector's pedestal is assumed not to depend on the
+        exposure.  Needed when the
         reference was **not** acquired at the same integration time and
         excitation power as the sample, because for a reference scaled by *k*,
         ``(S − kR)/(kR)`` is a *biased* contrast rather than a rescaled one.  A
@@ -4829,9 +4878,17 @@ class ACSpectralSweep(_SpectralSweep):
         :attr:`contrast` on the ascending energy axis, built with the Jacobian
         **off** regardless of *apply_jacobian* — ``(S·λ²/hc)/(R·λ²/hc) = S/R``,
         so it cancels exactly in a ratio.
+    reference : np.ndarray or None, shape (n_pixels,)
+        The reference spectrum as it was supplied, with no background removed and
+        no *reference_scale* applied.
+    contrast_reference : np.ndarray or None, shape (n_pixels,)
+        What the contrast was divided by: :attr:`reference` with this scan's
+        backgrounds taken off it, times *reference_scale*.
     reference_guarded : np.ndarray or None, shape (n_pixels,)
-        Which reference pixels were non-positive and so excluded from the
-        contrast (``NaN`` there).  Returned so the gaps can be handled knowingly.
+        Which pixels of :attr:`contrast_reference` were non-positive and so
+        excluded from the contrast (``NaN`` there).  Pixels with no light on them
+        are expected here once a background is subtracted.  Returned so the gaps
+        can be handled knowingly.
     bg_region_nm : tuple or None
         The background window actually used, always in nm (even if the
         caller supplied *bg_region_eV*).
@@ -5403,9 +5460,11 @@ class BTSpectralSweep(_SpectralSweep):
     bg_spectrum : optional
         A measured background on this scan's own wavelength grid.
     reference : optional
-        A reference spectrum; supplying it is what opts into :attr:`contrast`.
+        A reference spectrum, as measured; supplying it is what opts into
+        :attr:`contrast`.  The backgrounds above are taken off it as well.
     reference_scale : float, optional
-        Multiplies *reference* before the contrast is formed.
+        Multiplies the background-corrected *reference* before the contrast is
+        formed.
     contrast : {"contrast", "ratio"}
         ``(S-R)/R`` or ``S/R``.
     apply_jacobian : bool
@@ -5914,9 +5973,11 @@ class SyntheticSpectralSweep(_SpectralSweep):
     bg_spectrum : optional
         A background on this sweep's own wavelength grid.
     reference : optional
-        A reference spectrum; supplying it is what opts into :attr:`contrast`.
+        A reference spectrum, as measured; supplying it is what opts into
+        :attr:`contrast`.  The backgrounds above are taken off it as well.
     reference_scale : float, optional
-        Multiplies *reference* before the contrast is formed.
+        Multiplies the background-corrected *reference* before the contrast is
+        formed.
     contrast : {"contrast", "ratio"}
         ``(S-R)/R`` or ``S/R``.
     apply_jacobian : bool

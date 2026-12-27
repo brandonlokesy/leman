@@ -9,11 +9,15 @@ is deliberately kept out of the fast path.
 
 import warnings
 
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 
-from leman import processing
-from leman.loaders import ACSpectralSweep, SingleSpectrum
+from leman import plotting, processing
+from leman.loaders import (ACSpectralSweep, SingleSpectrum,
+                           SyntheticSpectralSweep)
 
 from test_loaders import N_PIXELS, N_SWEEPS, WAVELENGTH, make_spectral_csv, _roi1
 from _paths import DATA
@@ -201,17 +205,109 @@ def test_reference_scale_biases_the_contrast_as_documented(csv_and_ref):
     # (S - kR)/(kR) is not a rescaling of (S - R)/R -- that is the whole point of
     # requiring a matched exposure.
     assert not np.allclose(scaled.contrast, plain.contrast / 2.0)
-    assert np.allclose(scaled.reference, plain.reference * 2.0)
+    # The factor stays beside the spectrum it qualifies; only the divisor has it in.
+    assert np.array_equal(scaled.reference, plain.reference)
+    assert np.allclose(scaled.contrast_reference, plain.contrast_reference * 2.0)
 
 
-def test_bg_spectrum_subtracted_before_contrast(csv_and_ref):
+@pytest.mark.parametrize("scale", [0.0, -1.0, np.nan])
+def test_a_reference_scale_that_cannot_divide_is_refused(csv_and_ref, scale):
     csv, ref = csv_and_ref
-    bg = np.full(N_PIXELS, 10.0)
-    s = ACSpectralSweep(str(csv), spectra_type="R",
-                              bg_spectrum=bg, reference=str(ref))
-    corrected = s.spectra - bg[:, None]
-    assert np.allclose(s.contrast,
-                       (corrected - s.reference[:, None]) / s.reference[:, None])
+    with pytest.raises(ValueError, match="reference_scale"):
+        ACSpectralSweep(str(csv), spectra_type="R", reference=str(ref),
+                        reference_scale=scale)
+
+
+# A sample and a reference that sit on the same pedestal.  The contrast of the light
+# alone is known exactly, so every test below can ask for it by value.
+PEDESTAL   = 600.0
+TRUE_RATIO = 1.25
+
+
+# Reflected light only: none in the first three pixels, the background window.
+LIGHT     = np.where(np.arange(N_PIXELS) < 3, 0.0, 40.0 + np.arange(N_PIXELS))
+BG_WINDOW = (float(WAVELENGTH[0]), float(WAVELENGTH[2]))
+
+
+def _with_counts(counts, **kwargs):
+    """A synthetic sweep whose every point holds the same *counts*."""
+    return SyntheticSpectralSweep(
+        spectra=np.repeat(counts[:, None], N_SWEEPS, axis=1),
+        wavelength=WAVELENGTH, spectra_type="R", **kwargs)
+
+
+@pytest.mark.filterwarnings("ignore:.*reference pixel")
+@pytest.mark.parametrize("background", [
+    {"bg_region_nm": BG_WINDOW},
+    {"bg_spectrum": np.full(N_PIXELS, PEDESTAL)},
+    {"bg_region_nm": BG_WINDOW, "bg_spectrum": np.full(N_PIXELS, PEDESTAL)},
+], ids=["window", "spectrum", "both"])
+@pytest.mark.parametrize("scale", [None, 2.0])
+def test_the_background_comes_off_both_halves_of_a_contrast(background, scale):
+    # A reference taken with half the exposure has half the light on the same
+    # pedestal, which is what reference_scale=2 is for.
+    k = 1.0 if scale is None else scale
+    s = _with_counts(TRUE_RATIO * LIGHT + PEDESTAL,
+                     reference=LIGHT / k + PEDESTAL, reference_scale=scale,
+                     **background)
+    lit = LIGHT > 0
+    assert np.allclose(s.contrast[lit], TRUE_RATIO - 1.0)
+    assert np.allclose(s.contrast_reference[lit], LIGHT[lit])
+    # Dark pixels have no light to divide by, so they are reported, not invented.
+    assert np.array_equal(s.reference_guarded, ~lit)
+    # The reference itself stays as it was measured.
+    assert np.allclose(s.reference, LIGHT / k + PEDESTAL)
+
+
+def test_a_window_and_a_spectrum_together_remove_one_pedestal():
+    s = _with_counts(LIGHT + PEDESTAL, bg_region_nm=BG_WINDOW,
+                     bg_spectrum=np.full(N_PIXELS, PEDESTAL))
+    assert np.allclose(s.spectra_bg, LIGHT[:, None])
+
+
+def test_bg_spectrum_refuses_a_reference_already_corrected(csv_and_ref):
+    # Subtracting a second time would leave the reference below its own zero.
+    csv, ref = csv_and_ref
+    corrected = SingleSpectrum(str(ref), bg_region_nm=BG_WINDOW)
+    with pytest.raises(ValueError, match="already background-subtracted"):
+        ACSpectralSweep(str(csv), spectra_type="R", reference=corrected,
+                        bg_spectrum=np.full(N_PIXELS, 10.0))
+
+
+def test_a_reference_corrected_over_the_same_window_is_unchanged(csv_and_ref):
+    csv, ref = csv_and_ref
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        a = ACSpectralSweep(str(csv), spectra_type="R", bg_region_nm=BG_WINDOW,
+                            reference=str(ref))
+        b = ACSpectralSweep(str(csv), spectra_type="R", bg_region_nm=BG_WINDOW,
+                            reference=SingleSpectrum(str(ref), bg_region_nm=BG_WINDOW))
+    assert np.allclose(a.contrast, b.contrast, equal_nan=True)
+
+
+def test_normalising_skips_missing_pixels():
+    values = np.array([[np.nan, np.nan], [2.0, np.nan], [6.0, np.nan], [4.0, np.nan]])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        by_range = processing.normalise_minmax(values)
+        by_peak  = processing.normalise_peak(values)
+    assert np.allclose(by_range[1:, 0], [0.0, 1.0, 0.5])
+    assert np.allclose(by_peak[1:, 0], [1 / 3, 1.0, 2 / 3])
+    assert np.isnan(by_range[0, 0]) and np.isnan(by_range[:, 1]).all()
+
+
+@pytest.mark.filterwarnings("ignore:.*reference pixel")
+def test_a_peak_marker_ignores_the_excluded_pixels():
+    bump = TRUE_RATIO * LIGHT
+    bump[6] *= 1.5
+    s = _with_counts(bump + PEDESTAL, reference=LIGHT + PEDESTAL,
+                     bg_region_nm=BG_WINDOW)
+    plot = plotting.plot_spectral_series(
+        s, x_axis="wavelength", spectra_source="contrast", peak_marker=True)
+    drawn = {id(line) for line in plot.lines}
+    markers = [l for l in plot.ax.lines if id(l) not in drawn]
+    assert markers and all(m.get_xdata()[0] == WAVELENGTH[6] for m in markers)
+    plt.close(plot.fig)
 
 
 def test_bg_spectrum_alone_populates_energy_spectra_bg(csv_and_ref):
@@ -293,3 +389,17 @@ def test_real_substrate_reference_shares_the_sample_axis():
     assert ref.wavelength[-1] == pytest.approx(781.759, abs=1e-3)
     # Every pixel is usable, so the contrast has no guarded gaps.
     assert (ref.best_spectra > 0).all()
+
+
+@pytest.mark.filterwarnings("ignore:.*reference pixel")
+def test_the_committed_pair_has_a_positive_contrast_in_band():
+    # Both spectra sit on about 625 counts, read off the end of the axis where
+    # neither holds any light.  Taken off the sample alone, the same band reads
+    # -0.28 and the feature changes sign.
+    folder = DATA / "reflectance-contrast"
+    s = ACSpectralSweep(
+        str(folder / "sample_truncated_26_07_24_17_55_47_iter_0.csv"),
+        spectra_type="R", bg_region_nm=(775.0, 781.0),
+        reference=str(folder / "substrate_26_07_24_18_20_15.csv"))
+    band = (s.wavelength >= 690) & (s.wavelength <= 760)
+    assert np.nanmedian(s.contrast[band]) == pytest.approx(0.380, abs=0.005)

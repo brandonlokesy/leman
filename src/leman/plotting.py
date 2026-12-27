@@ -4940,10 +4940,12 @@ def plot_spectral_series(
         (line,) = ax.plot(x, y, color=colour, lw=lw, alpha=a)
         lines.append(line)
 
-        if peak_marker:
+        # A contrast is NaN where its reference had no light, and argmax would
+        # return the first of those; a line with no finite pixel has no peak.
+        if peak_marker and np.isfinite(y).any():
             # argmax is invariant to the additive offset, so the un-shifted
             # spectrum would give the same position.
-            x_peak = x[np.argmax(y)]
+            x_peak = x[np.nanargmax(y)]
             ax.axvline(
                 x_peak,
                 color=peak_marker_color,

@@ -1466,16 +1466,17 @@ second reader whose task was to disprove it. What survived is below. Severity is
 **S1** wrong data and no error · **S2** crash or data loss in ordinary use · **S3** edge
 case only · **S4** misleading label, message or doc · **S5** quality.
 
-**A32. The background is subtracted from the sample and not from the reference.** — *open*
-**S1** **[verified by running]** `_SpectralSweep._build_correction_ladder`. A contrast is a
+**A32. The background is subtracted from the sample and not from the reference.**
+**[FIXED — 2026-12-27]** **S1** **[verified by running]** `_SpectralSweep._build_correction_ladder`. A contrast is a
 ratio, so a pedestal left in one of its two terms changes the answer rather than shifting
-it. On the committed pair in `examples/data/reflectance` the median contrast over
-690–760 nm is −0.275; with the same background taken off both spectra it is +0.381.
+it. On the committed pair in `examples/data/reflectance-contrast` the median contrast over
+690–760 nm is −0.275; with the same background taken off both spectra it is +0.380.
 `test_bg_spectrum_subtracted_before_contrast` pins the wrong behaviour. Passing `bg_region_*`
 together with `bg_spectrum` also removes the pedestal twice, because the window mean is
 measured before `bg_spectrum` has been taken off.
 *Fix:* `bg_spectrum` first, then the window mean of what remains, applied to the sample
-and to a copy of the reference, as `k·(R − B)`.
+and to a copy of the reference, as `k·(R − B)`. Decision and the archive's side of it:
+`dev/decisions/0043`.
 
 **A33. A white-light companion table loads as a spectral sweep.** — *open*
 **S1** **[verified by running]** `ACSpectralSweep`, `converters._classify_csv`. The
