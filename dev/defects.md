@@ -1563,8 +1563,8 @@ with the coordinate that was swept.
 over the outward half. Loading warns; the map does not. *Fix for now:* refuse, and name
 `y_axis="index"`, which shows both. Supporting hysteresis properly is a design question.
 
-**A46. The documented `extent=` for a Raman map puts pixel centres at the edges.** — *open*
-**S1** The recipe passes the first and last coordinates as the image edges, half a step
+**A46. The documented `extent=` for a Raman map puts pixel centres at the edges.**
+**[FIXED — 2026-12-27]** **S1** The recipe passes the first and last coordinates as the image edges, half a step
 short on each side. A position read off that plot disagrees with `nearest_index` over 39%
 of the area of the committed map. *Fix:* a `RamanMap.extent` with half-step edges.
 

@@ -7178,6 +7178,33 @@ class RamanMap:
         """Number of Y positions."""
         return self.y.size
 
+    @property
+    def extent(self) -> tuple:
+        """
+        Outer edges of the map in µm, ``(left, right, bottom, top)``.
+
+        What :func:`~leman.plotting.plot_image` takes as ``extent=``, with
+        ``origin="lower"``.  Half a step beyond the first and last position on each
+        axis, so that a pixel is centred on the position it was measured at and a
+        point read off the plot is the one :meth:`nearest_index` returns.
+
+        Positions are taken as evenly spaced, which an image has to assume.  An axis
+        holding one position has no step of its own and is given the other's.
+
+        Examples
+        --------
+        >>> plot_image(raman_map.counts[:, :, 0], extent=raman_map.extent,
+        ...            origin="lower")                          # doctest: +SKIP
+        """
+        # Average step per axis; 0.0 where a single position leaves none.
+        steps  = [float(np.ptp(v)) / max(v.size - 1, 1) for v in (self.x, self.y)]
+        shared = max(steps) or 1.0
+        edges  = []
+        for positions, step in zip((self.x, self.y), steps):
+            half   = 0.5 * (step or shared)
+            edges += [float(positions[0]) - half, float(positions[-1]) + half]
+        return tuple(edges)
+
     def spectrum_at(self, ix: int, iy: int) -> np.ndarray:
         """Counts at grid position ``(ix, iy)``, shape ``(n_shift,)``."""
         return self.counts[iy, ix, :]

@@ -1696,8 +1696,9 @@ def plot_image(
     show_axes : bool
         Show axis ticks/labels. Set ``False`` to hide them entirely.
     extent : tuple of (left, right, bottom, top), optional
-        Data coordinates of the image's outer edges, e.g.
-        ``(x.min(), x.max(), y.min(), y.max())`` for a map in µm.  ``None``
+        Data coordinates of the image's outer edges, which lie half a pixel
+        beyond the positions of the first and last pixels.  A
+        :class:`~leman.loaders.RamanMap` supplies them as ``extent``.  ``None``
         (default) leaves the axes in pixel-index units — the array carries no
         unit, only row and column numbers, so this is the caller's to supply.
     origin : {``"upper"``, ``"lower"``}
