@@ -1228,6 +1228,41 @@ def _read_block_layout(path) -> dict:
     }
 
 
+def _is_parameter_table(path, blocks: dict) -> bool:
+    """
+    Whether a spectral-layout export holds a parameter table and no spectra.
+
+    A white-light image sequence is written with such a file beside it.  The
+    header declares one ``[Par, Wavelength, ExpROI1, ExpROI2]`` block per frame,
+    and the columns do not follow it: the first quarter holds one parameter
+    snapshot per frame, the second is zero and the other half is blank.
+
+    Decided from the first line under the header, so the cost does not depend on
+    the size of the file.  In an export that does hold spectra, that line has a
+    wavelength and two readings in every block, zeros included, so half of it is
+    never blank.
+
+    Parameters
+    ----------
+    path : str or Path
+    blocks : dict
+        What :func:`_read_block_layout` returned for *path*.
+    """
+    n = blocks["n_blocks"]
+    if blocks["block_width"] != 4:
+        return False
+    with open(path, "r") as fh:
+        fh.readline()
+        # Past the label column: 4n named fields, a quarter of them per group.
+        cells = [c.strip() for c in fh.readline().split(",")[1:1 + 4 * n]]
+    snapshots, zeros, blank = cells[:n], cells[n:2 * n], cells[2 * n:]
+    try:
+        return (len(cells) == 4 * n and all(snapshots) and not any(blank)
+                and all(float(c) == 0 for c in zeros))
+    except ValueError:              # a blank or a word where a zero belongs
+        return False
+
+
 def _slice_spectral_blocks(d: np.ndarray, roles: tuple, row_labels: list,
                           path) -> dict:
     """
@@ -5212,6 +5247,10 @@ class ACSpectralSweep(_SpectralSweep):
                 f"{cls.__name__} reads {cls._LAYOUT_KIND} exports. "
                 f"Use {_CLASS_FOR_KIND[blocks['kind']]} instead."
             )
+        if _is_parameter_table(path, blocks):
+            raise ValueError(
+                f"'{path}' is {_CSV_KIND_REASON['parameter_table']}."
+            )
 
         width, n_declared = blocks["block_width"], blocks["n_blocks"]
         raw = pd.read_csv(path, header=0, index_col=0, low_memory=False)
@@ -7120,22 +7159,29 @@ _IMAGE_MIN_ROWS = 3
 
 # What each _classify_csv kind is, and where it should go instead — shared by the
 # "nothing usable here" error and the "these were skipped" warning so one file
-# kind is described one way.  The two _BLOCK_LAYOUTS kinds take their class name
+# kind is described one way, and what ACSpectralSweep says when handed the one
+# spectral-headed file that holds no spectra.  The two _BLOCK_LAYOUTS kinds take
+# their class name
 # from _CLASS_FOR_KIND rather than repeating it.
 _CSV_KIND_REASON = {
     "spectrum"     : "a two-row single spectrum (row 0 wavelength in nm, row 1 "
                      "counts) — load it with SingleSpectrum",
     "spectral"     : f"a spectral export — load it with {_CLASS_FOR_KIND['spectral']}",
     "temporal"     : f"a temporal export — load it with {_CLASS_FOR_KIND['temporal']}",
+    "parameter_table" : "the parameter table written beside a white-light image "
+                     "sequence — one snapshot of the settings per frame, and no "
+                     "spectra. The PL export of the same scan carries the same "
+                     "settings",
     "too_short"    : "a single row of numbers",
     "unrecognised" : "headed, but by no known AttoCube block layout",
     "unreadable"   : "empty or unreadable",
 }
 
 # Kinds that belong in an image directory and are therefore dropped in silence: an
-# acquisition writes its parameter export alongside the frames every time.  Every
-# other kind is named in a warning, having no routine reason to be there.
-_EXPECTED_NON_IMAGE_KINDS = frozenset(_CLASS_FOR_KIND)
+# acquisition writes its parameter export alongside the frames every time, as a
+# parameter table for white light and as a sweep for PL.  Every other kind is named
+# in a warning, having no routine reason to be there.
+_EXPECTED_NON_IMAGE_KINDS = frozenset(_CLASS_FOR_KIND) | {"parameter_table"}
 
 
 def _classify_csv(path: Path) -> str:
@@ -7156,6 +7202,7 @@ def _classify_csv(path: Path) -> str:
         ``"spectrum"`` for one of exactly two (a wavelength axis and its
         counts); ``"too_short"`` for one of a single row; ``"spectral"`` or
         ``"temporal"`` for an AttoCube export, named as in its header;
+        ``"parameter_table"`` for one with a spectral header and no spectra;
         ``"unrecognised"`` for a header matching no known block layout; and
         ``"unreadable"`` for an empty or unopenable file.
 
@@ -7193,9 +7240,10 @@ def _classify_csv(path: Path) -> str:
     # Headed files are classified where every other loader classifies them,
     # so "spectral" and "temporal" keep meaning the block layouts they name.
     try:
-        return _read_block_layout(path)["kind"]
+        blocks = _read_block_layout(path)
     except ValueError:
         return "unrecognised"
+    return "parameter_table" if _is_parameter_table(path, blocks) else blocks["kind"]
 
 
 class ACImgSweep:

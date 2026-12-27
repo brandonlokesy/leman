@@ -1478,8 +1478,8 @@ measured before `bg_spectrum` has been taken off.
 and to a copy of the reference, as `k·(R − B)`. Decision and the archive's side of it:
 `dev/decisions/0043`.
 
-**A33. A white-light companion table loads as a spectral sweep.** — *open*
-**S1** **[verified by running]** `ACSpectralSweep`, `converters._classify_csv`. The
+**A33. A white-light companion table loads as a spectral sweep.**
+**[FIXED — 2026-12-27]** **S1** **[verified by running]** `ACSpectralSweep`, `converters._classify_csv`. The
 `wl/wl_*_iter_0.csv` file beside a real-space image folder has the four-column header, but
 its first quarter of columns holds one parameter snapshot per point, the second quarter is
 zero and the last two are blank. The two committed files load as 12 of 46 and 14 of 57

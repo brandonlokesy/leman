@@ -15,6 +15,7 @@ Each frame is filled with its own iteration number, so a test can assert *which*
 file landed on a page rather than merely how many pages there are.
 """
 
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -822,3 +823,12 @@ def test_the_cli_reports_a_deferred_directory(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "deferred" in out
     assert "name it on its own" in out
+
+
+def test_a_white_light_parameter_table_is_reported_and_not_archived(tmp_path):
+    source = DATA / "position-xy-scan" / "wl" / "wl_26_06_30_16_56_00_iter_0.csv"
+    table  = tmp_path / source.name
+    shutil.copy(source, table)
+    report = converters.convert_path(tmp_path, spectra_type="R", out=tmp_path / "out")
+    assert report.outputs == [] and report.errors == []
+    assert report.skipped == {table: "parameter_table"}

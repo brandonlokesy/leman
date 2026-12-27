@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 
 from leman.loaders import (
+    ACSpectralSweep,
     ACImgSweep,
     _classify_csv,
     _resolve_frame,
@@ -393,3 +394,38 @@ def test_spectral_companion_excluded_despite_iter_0_collision():
 
     assert REAL_SPECTRAL not in [f.name for f in scan.files]
     assert scan.n_frames == REAL_FRAMES
+
+
+# ---------------------------------------------------------------------------
+# The parameter table written beside a white-light sequence
+# ---------------------------------------------------------------------------
+
+WL_TABLES = [
+    DATA / "position-scan" / "wl" / "wl_26_06_26_10_11_42_iter_0.csv",
+    DATA / "position-xy-scan" / "wl" / "wl_26_06_30_16_56_00_iter_0.csv",
+]
+
+
+@pytest.mark.parametrize("table", WL_TABLES, ids=lambda p: p.parts[-3])
+def test_a_white_light_parameter_table_is_not_a_spectral_sweep(table):
+    # Its header is the spectral one and its columns hold something else: read by
+    # that header it gives 12 of 46 points, on an axis made of gate readings.
+    with pytest.raises(ValueError, match="parameter table") as excinfo:
+        ACSpectralSweep(table, spectra_type="R")
+    assert "PL export" in str(excinfo.value)      # where the settings also are
+    assert _classify_csv(table) == "parameter_table"
+
+
+@pytest.mark.parametrize("table", WL_TABLES, ids=lambda p: p.parts[-3])
+def test_a_parameter_table_beside_its_frames_is_not_worth_a_warning(table):
+    # Every white-light acquisition writes one, so it is as expected as an export.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        ACImgSweep(table.parent, prefix="wl_")
+
+
+def test_genuine_exports_are_still_spectral():
+    exports = [f for f in DATA.rglob("*.csv")
+               if f not in WL_TABLES and f.open().readline().startswith("Parameters")]
+    assert len(exports) > 5
+    assert {_classify_csv(f) for f in exports} <= {"spectral", "temporal"}
