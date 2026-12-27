@@ -699,9 +699,44 @@ def _draw_region_box(ax, region, color, label=None, lw=1.2, ls="-"):
     ax.add_patch(rect)
     return rect
 
+# Statistics _apply_bg_region can estimate a pedestal with.
+_BG_STATS = {"median": np.median, "mean": np.mean}
+
+
+def _check_bg_stat(stat: str) -> None:
+    """Refuse a *bg_stat* that is not one of ``_BG_STATS``."""
+    if stat not in _BG_STATS:
+        raise ValueError(
+            f"bg_stat {stat!r} is not recognised. "
+            f"Choose from: {list(_BG_STATS)}."
+        )
+
+
 def _apply_bg_region(img: np.ndarray, region, stat: str = "median") -> np.ndarray:
-    stat_fn = np.median if stat == "median" else np.mean
-    return img - stat_fn(img[region])
+    """
+    Subtract from *img* the *stat* of its *region*, a ``(rows, columns)`` pair of
+    slices that has to lie inside it.
+
+    Everything refused here is something NumPy accepts and answers wrongly: a pair of
+    tuples picks single pixels, a slice past the edge is shortened, and one wholly
+    outside is empty, whose median is NaN.
+    """
+    _check_bg_stat(stat)
+    if not (isinstance(region, (tuple, list)) and len(region) == 2
+            and all(isinstance(s, slice) for s in region)):
+        raise ValueError(
+            f"bg_region must be two slices, (rows, columns); got {region!r}. "
+            f"Write it as bg_region=(slice(row0, row1), slice(col0, col1))."
+        )
+    patch = img[tuple(region)]
+    outside = any((s.stop or 0) > size or (s.start or 0) < -size
+                  for s, size in zip(region, img.shape))
+    if outside or patch.size == 0:
+        raise ValueError(
+            f"bg_region={region!r} does not lie inside an image of "
+            f"{img.shape[0]} rows x {img.shape[1]} columns."
+        )
+    return img - _BG_STATS[stat](patch)
 
 def _fill_flagged(working: np.ndarray, cr_mask: np.ndarray, median_window: int) -> np.ndarray:
     """

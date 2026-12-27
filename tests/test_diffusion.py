@@ -11,6 +11,7 @@ import matplotlib
 matplotlib.use("Agg")
 
 import numpy as np
+import pytest
 
 from leman import plotting
 from leman.diffusion import (
@@ -106,6 +107,38 @@ def test_a_region_given_to_the_analysis_replaces_the_declared_one(tmp_path):
 
     result = analyse_diffusion_cloud(ACImg(path, bg_region=BG_REGION), bg_region=other)
     assert np.allclose(result.image, img - 650.0)
+
+
+@pytest.mark.parametrize("stat", ["Median", "mediam", "max"])
+def test_a_misspelt_statistic_is_refused(tmp_path, stat):
+    # Taken for the mean, it lets one cosmic ray in the patch move the level.
+    path = _make_image(tmp_path)
+    with pytest.raises(ValueError, match="bg_stat"):
+        analyse_diffusion_cloud(ACImg(path), bg_region=BG_REGION, bg_stat=stat)
+    with pytest.raises(ValueError, match="bg_stat"):
+        ACImg(path, bg_region=BG_REGION, bg_stat=stat)
+
+
+@pytest.mark.parametrize("region, message", [
+    (((0, 3), (0, 3)),                 "two slices"),       # indexes 2 pixels
+    (slice(0, 3),                      "two slices"),
+    ((slice(0, 3), 2),                 "two slices"),
+    ((slice(20, 30), slice(0, 3)),     "does not lie inside"),   # median of nothing
+    ((slice(8, 12), slice(0, 3)),      "does not lie inside"),
+    ((slice(3, 3), slice(0, 3)),       "does not lie inside"),
+])
+def test_a_region_that_is_not_a_patch_of_the_image_is_refused(tmp_path, region, message):
+    path = _make_image(tmp_path)
+    with pytest.raises(ValueError, match=message):
+        ACImg(path, bg_region=region)
+    with pytest.raises(ValueError, match=message):
+        analyse_diffusion_cloud(ACImg(path), bg_region=region)
+
+
+def test_a_region_may_count_from_the_far_edge(tmp_path):
+    path   = _make_image(tmp_path)
+    region = (slice(-2, None), slice(None, 3))
+    assert np.allclose(ACImg(path, bg_region=region).img[region], 0.0)
 
 
 def test_plot_diffusion_cloud_displays_the_same_array_it_analysed(tmp_path):

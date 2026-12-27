@@ -1528,8 +1528,8 @@ threshold is taken on the pedestal and the "cloud" is the whole frame: 261121 px
 2622 px². *Fix:* fall back to the object's own corrected frame. The fear behind reading
 `img_raw`, a double subtraction, is unfounded; see the correction under **A5**.
 
-**A41. `_apply_bg_region` accepts regions and statistics it cannot honour.** — *open*
-**S1** **[verified by running]** `bg_stat="Median"` silently means the mean; a pair of
+**A41. `_apply_bg_region` accepts regions and statistics it cannot honour.**
+**[FIXED — 2026-12-27]** **S1** **[verified by running]** `bg_stat="Median"` silently means the mean; a pair of
 tuples in place of slices indexes two pixels; a region off the frame returns all NaN.
 *Fix:* validate once, in `processing._apply_bg_region`.
 

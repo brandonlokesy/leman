@@ -1009,10 +1009,6 @@ _FRAME_SOURCES = {
     "bg"   : "load_frame_bg",
 }
 
-# Statistics _apply_bg_region can estimate a pedestal with.  Kept next to the
-# sources because the two together are the whole frame-correction vocabulary.
-_BG_STATS = ("median", "mean")
-
 
 def _resolve_frame(scan, idx: int, frame_source: str = "best") -> np.ndarray:
     """
@@ -7345,13 +7341,9 @@ class ACImgSweep:
         bg_region : tuple = None,
         bg_stat   : str   = "median",
     ):
-        if bg_stat not in _BG_STATS:
-            # _apply_bg_region falls through to the mean for anything that is not
-            # "median", so an unchecked typo silently changes the estimator.
-            raise ValueError(
-                f"bg_stat {bg_stat!r} is not recognised. "
-                f"Choose from: {list(_BG_STATS)}."
-            )
+        # Checked here as well as where it is used: no frame is read until one is
+        # asked for, and a typo should not wait for that.
+        processing._check_bg_stat(bg_stat)
 
         self.path      = str(path)
         self.geometry  = geometry

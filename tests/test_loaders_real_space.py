@@ -340,8 +340,7 @@ def test_load_frame_bg_raises_without_a_bg_region(tmp_path):
 
 
 def test_unrecognised_bg_stat_is_rejected_at_construction(tmp_path):
-    # _apply_bg_region falls through to the mean for anything but "median", so an
-    # unchecked typo would silently change the estimator.
+    # No frame is read until one is asked for, and a typo should not wait for that.
     with pytest.raises(ValueError, match="bg_stat 'mediam' is not recognised"):
         _pedestal_scan(tmp_path, bg_region=BG_REGION, bg_stat="mediam")
 
