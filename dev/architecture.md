@@ -1430,8 +1430,8 @@ corrections-are-opt-in.** It is a *model term*, not a modification of the data:
 omitting it does not preserve anything, it silently migrates the dark-count pedestal
 into fitted amplitude and FWHM. Do not "fix" it to `"none"`.
 
-Note `voigt_approx` is implemented and reachable from no `fit_*`. Per *delete before
-documenting*, that is deletion material, not documentation material.
+`voigt_approx` is the lineshape behind every Voigt fit: `fit_voigt`, `fit_multi_voigt`
+and `fit_raman_modes` all evaluate it.
 
 ## `plotting` — returns handles, takes few parameters
 
