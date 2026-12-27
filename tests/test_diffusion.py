@@ -271,6 +271,7 @@ def test_values_that_are_not_one_per_frame_are_refused(values):
     scan   = _Sequence(3)
     result = analyse_diffusion_sequence(scan)
     message = r"var_array needs one value per frame, so shape \(3,\)"
+    figures = matplotlib.pyplot.get_fignums()
     with pytest.raises(ValueError, match=message):
         analyse_diffusion_sequence(scan, var_array=values)
     with pytest.raises(ValueError, match=message):
@@ -279,7 +280,7 @@ def test_values_that_are_not_one_per_frame_are_refused(values):
         plotting.DiffusionCloudPanel(scan, var_array=values)
     with pytest.raises(ValueError, match=message):
         plotting.animate_real_space_PL_map(scan, var_array=values)
-    assert matplotlib.pyplot.get_fignums() == []
+    assert matplotlib.pyplot.get_fignums() == figures       # refused before drawing
 
 
 @pytest.mark.parametrize("n_analysed", [2, 4])
