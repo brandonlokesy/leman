@@ -1246,3 +1246,14 @@ def test_a_position_that_is_not_an_integer_is_refused(scan, index):
 def test_numpy_integers_are_positions(scan):
     assert np.array_equal(scan.get_spectrum_by_index(np.int64(1))[1],
                           scan.get_spectrum_by_index(1)[1])
+
+
+def test_editing_a_thickness_reaches_every_derived_quantity():
+    # Every property is computed from the same slabs, so none may remember the
+    # stack as it was when the object was built.
+    edited = DeviceGeometry([StackLayer("MoSe2")], d_hbn_top=20.0, d_hbn_bottom=20.0)
+    edited.d_hbn_top = 60.0
+    built = DeviceGeometry([StackLayer("MoSe2")], d_hbn_top=60.0, d_hbn_bottom=20.0)
+    assert edited.d_stack == built.d_stack
+    assert edited.eps_stack == built.eps_stack
+    assert edited.electric_field(1.0, -1.0) == built.electric_field(1.0, -1.0)

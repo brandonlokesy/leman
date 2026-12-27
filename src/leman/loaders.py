@@ -246,7 +246,6 @@ class DeviceGeometry:
         self.d_hbn_bottom = d_hbn_bottom
         self.eps_hbn      = eps_hbn
         self.label        = label
-        self.slabs = self._slabs()  # precompute for efficiency
 
     # --- Classmethod for backward compatibility ----------------------------
 
@@ -437,7 +436,7 @@ class DeviceGeometry:
         --------
         d_2d : the TMDC layers alone.
         """
-        return sum(d for d, _ in self.slabs)
+        return sum(d for d, _ in self._slabs())
 
     @property
     def stack_label(self) -> str:

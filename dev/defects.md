@@ -2274,7 +2274,7 @@ question this half did not raise — the two drawers spell the label differently
 (`"Laser 1/e² (5.0 px)"` against `"$1/e^2$ Radius (5.0 px)"`), and the `loaders` one is
 visible, because `show_image(legend=True)` puts it in a legend.
 
-**D3.** `DeviceGeometry` precomputes `self.slabs` in `__init__` "for efficiency",
+**D3.** **[FIXED — 2026-12-27]** `DeviceGeometry` precomputes `self.slabs` in `__init__` "for efficiency",
 then `eps_stack` calls `self._slabs()` again while `d_stack` uses the cached one.
 Still open after the A2 pass — deliberately left, to keep that change to one thing.
 Two sources for one list: they agree today, but the cache goes stale if anyone
@@ -2287,6 +2287,9 @@ would mix the cached list (numerator) with a freshly built one (denominator) ins
 single expression — worse than the present duplication. Resolve the cache first, then
 the reuse follows. Dropping the cache is the obvious call: `_slabs()` sums three or
 four tuples, so "for efficiency" is not buying anything measurable.
+
+*Fixed:* `self.slabs` is gone and `d_stack` calls `_slabs()`. The reuse it blocked is open to
+whoever next edits these properties.
 
 **D4.** ~~`fit_multi_lorentzian` re-implements `_make_result` inline~~ — fixed
 alongside the baseline work.
