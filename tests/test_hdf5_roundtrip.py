@@ -15,7 +15,7 @@ import warnings
 import numpy as np
 import pytest
 
-from leman import hdf5
+from leman import fitting, hdf5
 from leman.loaders import (
     ACSpectralSweep,
     ACTRPLSweep,
@@ -214,6 +214,40 @@ def test_raw_row_sweep_metadata_restored(tmp_path):
     assert back.sweep_type == "Galvo_X"
     assert back.sweep_axis_label == "Galvo_X (V)"
     assert np.allclose(back.sweep_axis, PARAMS["Galvo_X"])
+
+
+@pytest.mark.parametrize("sweep, axis_label", [
+    ("V_A", "V_A"), ("power", "Power (µW)"), ("index", "Sweep index")])
+def test_another_axis_is_not_labelled_with_the_recorded_one(scan, tmp_path, sweep,
+                                                            axis_label):
+    # The recorded label says E_F in mV/nm.  Beside volts or microwatts that is a
+    # wrong axis with nothing to show it.
+    out = scan.to_hdf5(tmp_path / "field.h5")
+    from_csv  = ACSpectralSweep(scan.path, spectra_type="PL", sweep=sweep, gates=GATES)
+    from_file = ACSpectralSweep(out, sweep=sweep)
+    assert from_file.sweep_axis_label == from_csv.sweep_axis_label == axis_label
+    assert np.allclose(from_file.sweep_axis, from_csv.sweep_axis)
+
+
+def test_a_recorded_unit_is_dropped_when_the_row_is_rescaled(tmp_path):
+    csv = tmp_path / "scan.csv"
+    make_spectral_csv(csv)
+    scan = ACSpectralSweep(str(csv), spectra_type="PL", sweep="power",
+                           sweep_label="Pump")
+    back = ACSpectralSweep(scan.to_hdf5(tmp_path / "power.h5"),
+                           curated_scales={"power": 0.303e9},
+                           curated_units={"power": "nW"})
+    # The label is still true of the row; the unit is not.
+    assert back.sweep_axis_label == "Pump (nW)"
+
+
+def test_a_field_fit_refuses_an_archive_read_against_a_voltage():
+    # The recorded unit passed the fit's own unit check, and volts gave 4.65 nm.
+    archive = DATA / "stark-shift" / "PL-dual-gate-sweep_26_05_15_14_03_18_iter_0.h5"
+    scan = ACSpectralSweep(archive, sweep="V_A")
+    assert scan.sweep_unit == ""
+    with pytest.raises(ValueError, match="mV/nm"):
+        fitting.extract_dipole_length(scan, x_range=(1.30, 1.38))
 
 
 def test_argument_overrides_stored_spectra_type_with_a_warning(scan, tmp_path):

@@ -2188,14 +2188,40 @@ class _Sweep:
 
         Called last in construction: resolving a sweep validates against
         ``n_sweeps``, which is not known until the signal array is in place.
+
+        A recorded label and unit describe the axis the file was written with, so
+        they are used only when that is the axis being read.  Under another
+        ``sweep=`` they would name a quantity that is not plotted.
         """
         meta = self.source_metadata
         (self.sweep_type, self._sweep_source,
          self._sweep_label, self._sweep_unit) = self._resolve_sweep(
-            sweep       if sweep       is not None else meta.get("sweep"),
-            sweep_label if sweep_label is not None else meta.get("sweep_label"),
-            sweep_unit  if sweep_unit  is not None else meta.get("sweep_unit"),
-        )
+            sweep if sweep is not None else meta.get("sweep"),
+            sweep_label, sweep_unit)
+
+        if self.sweep_type != meta.get("sweep"):
+            return
+        if sweep_label is None and "sweep_label" in meta:
+            self._sweep_label = meta["sweep_label"]
+        if (sweep_unit is None and "sweep_unit" in meta
+                and self._row_reads_as_recorded(self._sweep_source[1])):
+            self._sweep_unit = meta["sweep_unit"]
+
+    def _row_reads_as_recorded(self, name) -> bool:
+        """
+        Whether curated entry *name* gives the numbers and unit the file recorded.
+
+        ``False`` once ``curated_scales=`` or ``curated_units=`` has changed the
+        row, because the recorded axis unit then belongs to different numbers.
+        ``True`` for a raw row and for a derived axis, which neither argument can
+        reach, and for a file written before units were recorded.
+        """
+        if name not in self._curated:
+            return True
+        _, scale, unit = self._curated[name]
+        meta = self.source_metadata
+        return (meta.get("curated_scales", {}).get(name, scale) == scale
+                and meta.get("curated_units", {}).get(name, unit) == unit)
 
     def _bind_nesting(self, fast_sweep, slow_sweep, *,
                       n_fast=None, n_slow=None,
@@ -2275,12 +2301,17 @@ class _Sweep:
         meta = self.source_metadata
         fast = fast_sweep if fast_sweep is not None else meta.get("fast_sweep")
         slow = slow_sweep if slow_sweep is not None else meta.get("slow_sweep")
-        n_fast = n_fast if n_fast is not None else meta.get("n_fast")
-        n_slow = n_slow if n_slow is not None else meta.get("n_slow")
-        fast_group_by = (fast_group_by if fast_group_by is not None
-                         else meta.get("fast_group_by"))
-        slow_group_by = (slow_group_by if slow_group_by is not None
-                         else meta.get("slow_group_by"))
+        # A recorded shape and grouping belong to the recorded pair of axes, in that
+        # order: on another pair they would divide the points up by a nest that is
+        # not the one being declared.
+        if (fast, slow) == (meta.get("fast_sweep"), meta.get("slow_sweep")):
+            # The two counts are one statement, so naming either replaces both.
+            if n_fast is None and n_slow is None:
+                n_fast, n_slow = meta.get("n_fast"), meta.get("n_slow")
+            fast_group_by = (fast_group_by if fast_group_by is not None
+                             else meta.get("fast_group_by"))
+            slow_group_by = (slow_group_by if slow_group_by is not None
+                             else meta.get("slow_group_by"))
 
         if fast is None and slow is None:
             # An asserted shape says how many points each axis has, and a grouping row

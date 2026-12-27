@@ -1497,8 +1497,8 @@ spectrum. `0012` already refuses this for `plot_spectrum`. *Fix:* `operator.inde
 wavelength axis and leaves a bare `reference=` or `bg_spectrum=` array in the order it
 arrived. *Fix:* apply the same order to both.
 
-**A36. Reopening an archive with another `sweep=` keeps the old label and unit.** — *open*
-**S1** **[verified by running]** `_Sweep._bind_sweep_axis`. The stored label and unit are
+**A36. Reopening an archive with another `sweep=` keeps the old label and unit.**
+**[FIXED — 2026-12-27]** **S1** **[verified by running]** `_Sweep._bind_sweep_axis`. The stored label and unit are
 used whatever `sweep=` asks for, so the committed Stark archive opened with `sweep="V_A"`
 shows volts as `E_F (mV/nm)`. `extract_dipole_lengths` checks the unit, accepts it, and
 returns 4.65 nm where the field gives 0.47. *Fix:* the stored label belongs to the stored

@@ -1280,7 +1280,10 @@ for, because nothing else has to be:
 
 All three read `argument if argument is not None else meta.get(...)`, and every
 parameter row is stored verbatim, so an archive is declared against exactly as the
-CSV was. An archive written with `--spectra-type PL` alone comes back with
+CSV was. The recorded label and unit are the exception: they describe the recorded axis,
+so another `sweep=` derives its own, as it would from the CSV, and a row rescaled at read
+time derives its unit. The same goes for a recorded nest shape and its grouping rows, which
+apply only to the recorded pair of axes. An archive written with `--spectra-type PL` alone comes back with
 `sweep_type == "index"`, and `sweep="V_A", gates=…, geometry=…` at read time work
 on it unchanged. `ACTRPLSweep` needs no flag at all — it defaults the type to
 `"TRPL"`, the class name having already declared the modality.

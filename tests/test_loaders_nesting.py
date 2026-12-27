@@ -1050,6 +1050,27 @@ def test_an_asserted_shape_survives_a_round_trip(plateau_csv, tmp_path):
     assert np.allclose(back.nesting.slow_axis, scan.nesting.slow_axis)
 
 
+def test_a_recorded_shape_is_not_applied_to_another_pair_of_axes(plateau_csv, tmp_path):
+    # n_fast counts the points of the axis named fast.  With the two swapped it
+    # would divide the sweep by a count that belongs to the other one.
+    with pytest.warns(UserWarning, match="does not hold apart"):
+        scan = ACSpectralSweep(str(plateau_csv), spectra_type="PL",
+                               fast_sweep="V_B", slow_sweep="power", n_fast=N_FAST)
+    path = scan.to_hdf5(str(tmp_path / "asserted.h5"))
+    with pytest.raises(ValueError, match="does not describe"):
+        ACSpectralSweep(str(path), fast_sweep="power", slow_sweep="V_B")
+
+
+def test_one_count_replaces_the_recorded_pair(plateau_csv, tmp_path):
+    with pytest.warns(UserWarning, match="does not hold apart"):
+        scan = ACSpectralSweep(str(plateau_csv), spectra_type="PL",
+                               fast_sweep="V_B", slow_sweep="power", n_fast=N_FAST)
+    path = scan.to_hdf5(str(tmp_path / "asserted.h5"))
+    with pytest.warns(UserWarning, match="does not hold apart"):
+        back = ACSpectralSweep(str(path), n_fast=N_SLOW)
+    assert back.nesting.shape == (N_FAST, N_SLOW)
+
+
 def test_a_resolved_shape_is_not_stored_as_an_assertion(nested, tmp_path):
     """
     A nest the readings established must re-establish itself on read.
