@@ -241,13 +241,18 @@ def test_a_recorded_unit_is_dropped_when_the_row_is_rescaled(tmp_path):
     assert back.sweep_axis_label == "Pump (nW)"
 
 
-def test_a_field_fit_refuses_an_archive_read_against_a_voltage():
+def test_volts_are_not_fitted_as_a_field_in_an_archive_read_against_a_voltage():
     # The recorded unit passed the fit's own unit check, and volts gave 4.65 nm.
     archive = DATA / "stark-shift" / "PL-dual-gate-sweep_26_05_15_14_03_18_iter_0.h5"
     scan = ACSpectralSweep(archive, sweep="V_A")
     assert scan.sweep_unit == ""
+    track = fitting.track_peak_energies(scan, method="fit", x_range=(1.30, 1.38))
     with pytest.raises(ValueError, match="mV/nm"):
-        fitting.extract_dipole_length(scan, x_range=(1.30, 1.38))
+        fitting.extract_dipole_lengths(track, index_ranges=[(0, scan.n_sweeps - 1)])
+    # Asked for the one dipole, the fit takes the field from the scan itself.
+    result = fitting.extract_dipole_length(scan, x_range=(1.30, 1.38), ef_range=(-75, 75))
+    assert np.array_equal(result.ef, scan.ef)
+    assert result.dipole_length == pytest.approx(0.47, abs=0.05)
 
 
 def test_argument_overrides_stored_spectra_type_with_a_warning(scan, tmp_path):
