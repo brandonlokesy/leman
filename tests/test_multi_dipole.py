@@ -933,3 +933,19 @@ class TestCenterMode:
             track_multi_peak_energies(
                 scan, seeds=[1.71, 1.68], x_range=(1.60, 1.80),
                 center_mode="fixed", center_tol=0.004)
+
+
+@pytest.mark.parametrize("extract", [
+    extract_dipole_lengths, extract_energy_shift, extract_amplitude_scaling,
+])
+def test_only_the_two_line_fits_that_give_an_uncertainty_are_offered(extract):
+    # The third way of drawing the line that is taught beside these two, extreme lines
+    # through every error bar, has no solution once a point misses the line by more.
+    sweep = np.arange(1.0, 6.0)
+    track = PeakTrack(
+        sweep_values=sweep, sweep_label=r"$E_F$", sweep_unit="mV/nm",
+        peak_energies=1.5 + 1e-3 * sweep, peak_amplitudes=sweep, peak_errors=np.full(5, 1e-4),
+        converged=np.ones(5, bool), method="fit", peak_areas=sweep,
+    )
+    with pytest.raises(ValueError, match=r"'minmax'.*\('wls', 'bootstrap'\)"):
+        extract(track, index_ranges=[(0, 4)], fit_method="minmax")

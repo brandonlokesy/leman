@@ -146,5 +146,6 @@ Ordered by number, which is allocation order — see the `Date` column for chron
 | [0045](0045-the-cloud-analysis-uses-the-region-the-image-declares.md) | The cloud analysis uses the background region the image declares | 2026-12-27 | Accepted |
 | [0046](0046-a-map-refuses-a-sweep-that-turns-back.md) | A spectral map refuses a sweep that turns back on itself | 2026-12-27 | Accepted |
 | [0047](0047-a-raman-map-knows-its-own-extent.md) | A Raman map supplies its own `extent` | 2026-12-27 | Accepted |
+| [0048](0048-the-minmax-slope-method-is-removed.md) | The min/max slope method is removed | 2026-12-28 | Accepted |
 
 This table is the one mutable part of the folder.

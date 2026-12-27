@@ -1845,7 +1845,7 @@ class DipoleResult:
         The sweep points behind the line: inside the field range, with a
         lineshape fit that converged.
     method : str
-        Linear-fit method used: ``"wls"``, ``"minmax"``, or ``"bootstrap"``.
+        Linear-fit method used: ``"wls"`` or ``"bootstrap"``.
     n_bootstrap : int or None
         Number of bootstrap iterations. ``None`` unless ``method="bootstrap"``.
     """
@@ -1929,87 +1929,6 @@ def _dipole_wls(
         warnings.warn("WLS fit failed; falling back to unweighted polyfit.")
         slope, intercept         = np.polyfit(ef_fit, E_fit, 1)
         slope_err = intercept_err = np.nan
-    return slope, slope_err, intercept, intercept_err
-
-
-def _dipole_minmax(
-    ef_fit  : np.ndarray,
-    E_fit   : np.ndarray,
-    sig_fit : np.ndarray,
-) -> tuple:
-    """
-    Min/max slope method (extremal fit).
-
-    Finds the steepest and shallowest lines still consistent with the
-    data by solving a linear program with per-point slack variables s_i ≥ 0:
-
-        minimise / maximise   slope
-        subject to            slope·F_i + intercept ≤ E_i + σ_i + s_i
-                              slope·F_i + intercept ≥ E_i - σ_i - s_i
-                              s_i ≥ 0  for all i
-
-    The slack terms penalise constraint violations so the LP is always
-    feasible. A large penalty (1e6) on Σ s_i discourages slack from being
-    used except where unavoidable (e.g. a point whose noise exceeds σ_i).
-
-    Points with NaN σ are skipped — they impose no constraint.
-
-    The best-fit slope and intercept come from an unweighted polyfit of
-    the valid points.
-
-    Returns
-    -------
-    slope, slope_err, intercept, intercept_err
-
-    Notes
-    -----
-    slope_err     = (slope_max - slope_min) / 2
-    intercept_err = (intercept_max - intercept_min) / 2
-    """
-    from scipy.optimize import linprog
-
-    finite = np.isfinite(sig_fit)
-    ef_v, E_v, sig_v = ef_fit[finite], E_fit[finite], sig_fit[finite]
-    n = len(ef_v)
-
-    if n < 2:
-        warnings.warn("minmax: fewer than 2 finite-error points; returning NaN errors.")
-        slope, intercept = np.polyfit(ef_fit, E_fit, 1)
-        return slope, np.nan, intercept, np.nan
-
-    # Variables: x = [slope, intercept, s_0, ..., s_{n-1}]
-    # Constraints (2n inequalities):
-    #   upper:  slope·F_i + intercept - s_i ≤  E_i + σ_i
-    #   lower: -slope·F_i - intercept - s_i ≤ -(E_i - σ_i)
-    A_ub = np.vstack([
-        np.hstack([np.column_stack([ ef_v,  np.ones(n)]), -np.eye(n)]),
-        np.hstack([np.column_stack([-ef_v, -np.ones(n)]), -np.eye(n)]),
-    ])
-    b_ub    = np.concatenate([E_v + sig_v, -(E_v - sig_v)])
-    bounds  = [(None, None), (None, None)] + [(0, None)] * n
-
-    slack_penalty = 1e6
-    slopes, intercepts = [], []
-    for sign in (+1, -1):   # maximise then minimise slope
-        c     = np.zeros(2 + n)
-        c[0]  = sign
-        c[2:] = slack_penalty
-        res = linprog(c=c, A_ub=A_ub, b_ub=b_ub, bounds=bounds, method="highs")
-        if res.success:
-            slopes.append(res.x[0])
-            intercepts.append(res.x[1])
-        else:
-            warnings.warn(f"minmax linprog did not converge (sign={sign:+d}).")
-            slopes.append(np.nan)
-            intercepts.append(np.nan)
-
-    slope_max, slope_min         = max(slopes), min(slopes)
-    intercept_max, intercept_min = max(intercepts), min(intercepts)
-
-    slope, intercept = np.polyfit(ef_v, E_v, 1)
-    slope_err        = (slope_max - slope_min) / 2.0
-    intercept_err    = (intercept_max - intercept_min) / 2.0
-
     return slope, slope_err, intercept, intercept_err
 
 
@@ -2142,7 +2061,7 @@ def extract_dipole_length(
         homogeneously broadened excitons.
     ef_range : tuple of (F_min, F_max) in mV/nm, optional
         Restrict the linear fit to this field range.
-    method : {"wls", "minmax", "bootstrap"}
+    method : {"wls", "bootstrap"}
         Linear-fit method used to extract the slope and its uncertainty:
 
         ``"wls"``
@@ -2150,13 +2069,6 @@ def extract_dipole_length(
             weighted by 1/σ². The slope uncertainty comes from the
             covariance matrix with ``absolute_sigma=True``. Statistically
             optimal when the σ_i are accurate and errors are Gaussian.
-
-        ``"minmax"``
-            Extremal fit (min/max slope). Finds the steepest and
-            shallowest lines still consistent with all error bars via a
-            linear program. The uncertainty is half the range between
-            these extremes. Conservative and visually intuitive — the two
-            extreme lines can be overlaid directly on the Stark-shift plot.
 
         ``"bootstrap"``
             Bootstrap resampling. Perturbs each E_i by a Gaussian draw
@@ -2205,9 +2117,6 @@ def extract_dipole_length(
     --------
     >>> # Default: weighted least squares
     >>> result = extract_dipole_length(scan, x_range=(1.30, 1.42))
-
-    >>> # Min/max slope (conservative, visually intuitive)
-    >>> result = extract_dipole_length(scan, x_range=(1.30, 1.42), method="minmax")
 
     >>> # Bootstrap with fixed seed for reproducibility
     >>> result = extract_dipole_length(
@@ -2711,7 +2620,7 @@ def _extract_linear_fits(
     coord_ranges, index_ranges : list or None
         Passed to :func:`_resolve_sweep_ranges`.
     n_sweeps : int
-    fit_method : {"wls", "minmax", "bootstrap"}
+    fit_method : {"wls", "bootstrap"}
     n_bootstrap : int
     rng : np.random.Generator, optional
     unit : str
@@ -2734,7 +2643,7 @@ def _extract_linear_fits(
     -------
     list of _LinearSegment
     """
-    _FIT_METHODS = ("wls", "minmax", "bootstrap")
+    _FIT_METHODS = ("wls", "bootstrap")
     if fit_method not in _FIT_METHODS:
         raise ValueError(
             f"fit_method={fit_method!r} is not recognised. "
@@ -2775,10 +2684,6 @@ def _extract_linear_fits(
         try:
             if fit_method == "wls":
                 slope, slope_err, intercept, intercept_err = _dipole_wls(
-                    x_fit, y_fit, sig_fit,
-                )
-            elif fit_method == "minmax":
-                slope, slope_err, intercept, intercept_err = _dipole_minmax(
                     x_fit, y_fit, sig_fit,
                 )
             else:  # bootstrap
@@ -2899,7 +2804,7 @@ def extract_dipole_lengths(
     track_method : {"argmax"}
         Peak-tracking method, forwarded to :func:`track_peak_energies`
         when *source* is a scan.
-    fit_method : {"wls", "minmax", "bootstrap"}
+    fit_method : {"wls", "bootstrap"}
         Linear-fit method — see :func:`extract_dipole_length` for
         descriptions.
     n_bootstrap : int
@@ -3144,7 +3049,7 @@ def extract_amplitude_scaling(
         :func:`track_peak_energies` when *source* is a scan.
     track_method : {"argmax", "fit"}
         Peak-tracking method, forwarded to :func:`track_peak_energies`.
-    fit_method : {"wls", "minmax", "bootstrap"}
+    fit_method : {"wls", "bootstrap"}
         Linear-fit method for the log-log regression.
     n_bootstrap : int
         Bootstrap iterations (only for ``fit_method="bootstrap"``).
@@ -3388,7 +3293,7 @@ def extract_energy_shift(
         :func:`track_peak_energies` when *source* is a scan.
     track_method : {"argmax", "fit"}
         Peak-tracking method, forwarded to :func:`track_peak_energies`.
-    fit_method : {"wls", "minmax", "bootstrap"}
+    fit_method : {"wls", "bootstrap"}
         Linear-fit method.
     n_bootstrap : int
         Bootstrap iterations (only for ``fit_method="bootstrap"``).

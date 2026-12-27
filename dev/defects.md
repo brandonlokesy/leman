@@ -1617,7 +1617,8 @@ since `index_ranges=[(0, 9)]` on a scan loaded with `sweep="power"` was right be
 `np.trapz`, removed from NumPy. *Fix:* `scipy.integrate.trapezoid`, with the sign corrected
 for a descending axis.
 
-**A53. `method="minmax"` reports an uncertainty of zero.** — *open* **S1**
+**A53. `method="minmax"` reports an uncertainty of zero.**
+**[FIXED — 2026-12-28]** **S1**
 **[verified by running]** `_dipole_minmax` looks for the steepest and shallowest lines
 through every error bar. Real data has no such line, the program is infeasible, and both
 slopes fall back to the same value. *Fix:* remove the method (agreed with Brandon).
