@@ -1509,8 +1509,8 @@ sweep key only; the stored unit also needs the row's scale and unit to be the fi
 truncates it, before anything has been checked. A mistyped `compression=` leaves a broken
 file where the good one was. *Fix:* write beside it and `os.replace` on success.
 
-**A38. A dotted output folder is taken for a filename.** — *open*
-**S1** **[verified by running]** `converters._default_output`, `_dir_output` and the image
+**A38. A dotted output folder is taken for a filename.**
+**[FIXED — 2026-12-27]** **S1** **[verified by running]** `converters._default_output`, `_dir_output` and the image
 stacker treat any suffix as a file extension, so `out="converted/T_4.2K"` sends every
 export in a folder to one path. With `overwrite=True` the last one survives and the run
 reports success. *Fix:* only the suffixes this package writes name a file.

@@ -95,6 +95,7 @@ from .loaders import (
     ACSpectralSweep,
     ACTRPLSweep,
     _CSV_KIND_REASON,
+    _HDF5_SUFFIXES,
     _classify_csv,
     _order_by_iter,
 )
@@ -135,6 +136,10 @@ _KIND_ARTICLE = {
 # float32 cannot represent every integer past 2**24.
 _U16_MAX = 65535
 
+# Suffixes that make an `out=` one filename.  Everything this module writes, and
+# nothing else: see _names_a_file.
+_OUTPUT_SUFFIXES = (".tif", ".tiff") + _HDF5_SUFFIXES
+
 
 class ConversionReport(NamedTuple):
     """
@@ -165,6 +170,17 @@ class ConversionReport(NamedTuple):
 # Output paths
 # ---------------------------------------------------------------------------
 
+def _names_a_file(out: Path) -> bool:
+    """
+    Whether an ``out=`` path names one output file rather than a folder.
+
+    Only a suffix this module writes does.  Any other dot is part of a folder's
+    name — ``T_4.2K``, ``0.5uW`` — and reading it as a filename would send every
+    output of a run to that one path.
+    """
+    return out.suffix.lower() in _OUTPUT_SUFFIXES and not out.is_dir()
+
+
 def _default_output(src, new_suffix: str, out=None) -> Path:
     """
     Resolve where converting *src* to *new_suffix* should write.
@@ -179,9 +195,9 @@ def _default_output(src, new_suffix: str, out=None) -> Path:
     new_suffix : str
         Suffix of the output, leading dot included, e.g. ``".tif"``.
     out : str or Path, optional
-        Explicit destination.  A path carrying a suffix is used verbatim; one
-        without (or an existing directory) is treated as a directory and the
-        output is named after *src*.
+        Explicit destination.  A path ending in a TIFF or HDF5 suffix is used
+        verbatim; anything else (or an existing directory) is treated as a
+        directory and the output is named after *src*.
 
     Returns
     -------
@@ -195,7 +211,7 @@ def _default_output(src, new_suffix: str, out=None) -> Path:
 
     if out is not None:
         out = Path(out)
-        return out / name if (out.suffix == "" or out.is_dir()) else out
+        return out if _names_a_file(out) else out / name
 
     # A raw/ folder already names its counterpart, so the output belongs beside
     # it rather than nested inside it.
@@ -233,7 +249,7 @@ def _dir_output(directory, stem: str, new_suffix: str, out=None) -> Path:
 
     if out is not None:
         out = Path(out)
-        return out / name if (out.suffix == "" or out.is_dir()) else out
+        return out if _names_a_file(out) else out / name
 
     root = directory.parent if directory.name.lower() == _RAW_DIR else directory
     return root / _OUT_DIR / name
@@ -743,10 +759,11 @@ def convert_path(
     out : str or Path, optional
         Output **root**.  The tree under *path* is mirrored beneath it, so
         ``<path>/spot01/01-PL/sweep.csv`` becomes
-        ``<out>/spot01/01-PL/sweep.h5``.  A path carrying a suffix is taken as one
-        filename and used verbatim — meaningful with *stack*, and a
-        ``FileExistsError`` on the second output otherwise.  Cannot be combined
-        with *from_raw*.
+        ``<out>/spot01/01-PL/sweep.h5``.  A path ending in ``.tif``, ``.tiff``,
+        ``.h5``, ``.hdf5`` or ``.he5`` is taken as one filename and used verbatim —
+        meaningful with *stack*, and a ``FileExistsError`` on the second output
+        otherwise.  Any other dot belongs to a folder name such as ``T_4.2K``.
+        Cannot be combined with *from_raw*.
 
         Omitted, the root is derived from the folder *named in the call*: if that
         folder is called ``raw``, the root is its sibling ``converted/`` and the
@@ -862,7 +879,7 @@ def convert_path(
         """
         if root is None:
             return None
-        if root.suffix and not root.is_dir():
+        if _names_a_file(root):
             return root                       # an explicit filename, not a root
         return root / folder.relative_to(anchor)
 

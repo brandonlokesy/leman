@@ -133,7 +133,7 @@ Ordered by number, which is allocation order — see the `Date` column for chron
 | [0032](0032-converted-files-land-in-a-processed-folder.md) | Converted files land in a `processed/` folder | 2026-08-21 | Superseded by 0034 (name only) |
 | [0033](0033-a-trpl-directory-converts-only-when-named.md) | A TRPL directory converts only when it is named | 2026-08-21 | Accepted |
 | [0034](0034-converted-files-land-in-a-converted-folder.md) | Converted files land in a `converted/` folder, not `processed/` | 2026-08-21 | Accepted · §2 extended by 0036 |
-| [0035](0035-out-is-an-output-root-and-the-tree-is-mirrored.md) | `out=` is an output root, and the tree is mirrored beneath it | 2026-08-21 | Accepted |
+| [0035](0035-out-is-an-output-root-and-the-tree-is-mirrored.md) | `out=` is an output root, and the tree is mirrored beneath it | 2026-08-21 | Accepted · §5 amended by 0044 |
 | [0036](0036-the-default-root-comes-from-the-folder-you-named.md) | The default output root comes from the folder you named; `from_raw=` opts into searching | 2026-08-21 | Accepted |
 | [0037](0037-beside-is-shorthand-not-a-placement-rule.md) | `beside=` is shorthand for one `out=`, not a third placement rule | 2026-08-22 | Accepted |
 | [0038](0038-the-spectral-machinery-is-not-per-instrument.md) | A sweep of spectra gets its own base, and it has no `__init__` | 2026-08-26 | Accepted |
@@ -142,5 +142,6 @@ Ordered by number, which is allocation order — see the `Date` column for chron
 | [0041](0041-a-micrograph-reads-its-own-label.md) | A micrograph reads its magnification from its own label, and an override restates the wrong label | 2026-10-28 | Accepted |
 | [0042](0042-a-micrograph-crop-is-numpy-slices.md) | A micrograph is cropped with one `(rows, columns)` pair of slices | 2026-11-26 | Accepted |
 | [0043](0043-a-contrast-takes-its-background-off-both-spectra.md) | A contrast takes its background off both spectra | 2026-12-27 | Accepted |
+| [0044](0044-only-a-known-suffix-makes-out-a-filename.md) | Only a suffix the converter writes makes `out=` a filename | 2026-12-27 | Accepted |
 
 This table is the one mutable part of the folder.
