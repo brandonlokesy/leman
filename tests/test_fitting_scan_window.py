@@ -14,6 +14,7 @@ deterministic noise is added on purpose — an exact fit gives a vanishing covar
 and those σ are the WLS weights inside ``extract_dipole_length``.
 """
 
+import itertools
 import warnings
 
 import numpy as np
@@ -230,3 +231,86 @@ def test_the_window_warning_points_at_the_caller_through_the_dipole_chain(field_
     clipping = _clipping_warnings(caught)
     assert len(clipping) == 1
     assert clipping[0].filename == __file__
+
+
+# ---------------------------------------------------------------------------
+# Fits that fail, and the field they are fitted against
+# ---------------------------------------------------------------------------
+
+
+def _patch_line_shape_fits(monkeypatch, change):
+    """
+    Let *change(i, popt, pcov)* stand in for the outcome of the i-th line-shape fit.
+
+    The straight-line fits go through the same SciPy call and are left alone.
+    """
+    real, count = fitting.curve_fit, itertools.count()
+
+    def curve_fit(fn, *args, **kwargs):
+        if fn is fitting._linear:
+            return real(fn, *args, **kwargs)
+        return change(next(count), *real(fn, *args, **kwargs))
+
+    monkeypatch.setattr(fitting, "curve_fit", curve_fit)
+
+
+def _fail(*sweeps):
+    def change(i, popt, pcov):
+        if i in sweeps:
+            raise RuntimeError("Optimal parameters not found")
+        return popt, pcov
+    return change
+
+
+@pytest.mark.filterwarnings("ignore:.*did not converge")
+def test_a_failed_fit_leaves_no_values_in_the_track(scan, monkeypatch):
+    _patch_line_shape_fits(monkeypatch, _fail(1))
+    track = fitting.track_peak_energies(scan, method="fit", x_range=WINDOW_EV)
+    assert track.converged.tolist() == [True, False, True]
+    for values in (track.peak_energies, track.peak_amplitudes,
+                   track.peak_errors, track.peak_areas):
+        assert np.isfinite(values).tolist() == [True, False, True]
+
+
+@pytest.mark.filterwarnings("ignore:.*did not converge")
+def test_a_dipole_is_not_made_out_of_failed_fits(field_scan, monkeypatch):
+    _patch_line_shape_fits(monkeypatch, _fail(0, 1, 2))
+    with pytest.raises(ValueError, match="converged at 0 of the 3"):
+        fitting.extract_dipole_length(field_scan, x_range=WINDOW_EV)
+
+
+@pytest.mark.filterwarnings("ignore:.*did not converge")
+def test_the_dipole_reports_which_points_it_used(field_scan, monkeypatch):
+    _patch_line_shape_fits(monkeypatch, _fail(1))
+    result = fitting.extract_dipole_length(field_scan, x_range=WINDOW_EV)
+    assert result.converged_mask.tolist() == [True, False, True]
+    assert "2 of 3 used" in repr(result)
+
+
+def test_the_area_does_not_take_the_sign_of_the_width(scan, monkeypatch):
+    expected = fitting.track_peak_energies(scan, method="fit", x_range=WINDOW_EV).peak_areas
+
+    def flip_width(i, popt, pcov):          # the same curve: only its square is used
+        popt = popt.copy()
+        popt[2] = -popt[2]
+        return popt, pcov
+
+    _patch_line_shape_fits(monkeypatch, flip_width)
+    track = fitting.track_peak_energies(scan, method="fit", x_range=WINDOW_EV)
+    assert (expected > 0).all()
+    assert track.peak_areas == pytest.approx(expected)
+
+
+def test_a_gate_voltage_sweep_gives_the_dipole_its_field_gives(field_scan):
+    by_voltage = ACSpectralSweep(field_scan.path, spectra_type="PL",
+                                 geometry=field_scan.geometry, gates=GATES,
+                                 sweep="top_voltage")
+    expected = fitting.extract_dipole_length(field_scan, x_range=WINDOW_EV)
+    result   = fitting.extract_dipole_length(by_voltage, x_range=WINDOW_EV)
+    assert result.dipole_length == pytest.approx(expected.dipole_length)
+    assert np.array_equal(result.ef, field_scan.ef)
+
+
+def test_a_dipole_needs_a_field(scan):
+    with pytest.raises(ValueError, match="DeviceGeometry"):
+        fitting.extract_dipole_length(scan, x_range=WINDOW_EV)

@@ -542,6 +542,13 @@ def test_extract_fit_param_map_missing_key_is_nan():
     assert np.isnan(arr[0, 1])
 
 
+def test_extract_fit_param_map_leaves_out_a_fit_that_did_not_converge():
+    grid = _results_grid([[{"center_0": 1.0}, {"center_0": 2.0}]])
+    grid[0, 1].converged = False
+    arr = extract_fit_param_map(grid, "center", 0)
+    assert arr[0, 0] == 1.0 and np.isnan(arr[0, 1])
+
+
 def test_extract_fit_param_map_only_label_masks_regardless_of_key_presence():
     # Both pixels' fits happen to carry center_2, but only_label=2 should
     # still blank the pixel labelled 1 -- the mask is about what the mode

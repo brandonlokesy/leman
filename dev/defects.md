@@ -1596,7 +1596,8 @@ not the data sets it there; nothing reports that (**A59**).
 Candidates are ranked by height, so noise on the shoulder of a strong peak outranks a
 separate weaker peak. *Fix:* rank by prominence.
 
-**A50. A failed fit is returned as though it had worked.** — *open* **S3**
+**A50. A failed fit is returned as though it had worked.**
+**[FIXED — 2026-12-27]** **S3**
 `extract_fit_param_map` and `track_peak_energies` record the starting guess of a fit that
 did not converge. A few such points carry almost no weight, but if every fit in a range
 fails a dipole length is still returned. `extract_dipole_length` also refuses a gate-voltage

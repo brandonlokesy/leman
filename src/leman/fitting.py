@@ -11,7 +11,7 @@ the best-fit curve, and goodness-of-fit metrics.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import warnings
 
 import numpy as np
@@ -988,7 +988,8 @@ def extract_fit_param_map(
     necessarily has the requested mode at all (a monolayer pixel has no
     B₂g). A missing key is left ``NaN`` rather than raising, so
     :func:`plotting.plot_image` renders it as "not computed here", not
-    "computed and found to be zero".
+    "computed and found to be zero". So is a fit that did not converge: what
+    it holds is the guess it started from.
 
     Parameters
     ----------
@@ -1021,7 +1022,7 @@ def extract_fit_param_map(
             if only_label is not None and label_grid[iy, ix] != only_label:
                 continue
             result = results_grid[iy, ix]
-            if key in result.params:
+            if result.converged and key in result.params:
                 arr[iy, ix] = result.params[key]
     return arr
 
@@ -1841,7 +1842,8 @@ class DipoleResult:
     peak_model : str
         Lineshape model used to extract peak centers (e.g. ``"lorentzian"``).
     converged_mask : np.ndarray of bool
-        True for sweep points where the lineshape fit converged.
+        The sweep points behind the line: inside the field range, with a
+        lineshape fit that converged.
     method : str
         Linear-fit method used: ``"wls"``, ``"minmax"``, or ``"bootstrap"``.
     n_bootstrap : int or None
@@ -1876,7 +1878,7 @@ class DipoleResult:
             f"  R²            : {self.r_squared:.4f}\n"
             f"  Peak model    : {self.peak_model}\n"
             f"  Method        : {method_str}\n"
-            f"  Sweep points  : {self.converged_mask.sum()} / {len(self.converged_mask)} converged"
+            f"  Sweep points  : {self.converged_mask.sum()} of {len(self.converged_mask)} used"
         )
 
 
@@ -2128,7 +2130,9 @@ def extract_dipole_length(
     ----------
     scan : ACSpectralSweep
         Must have ``ef`` set (requires a
-        :class:`~leman.loaders.DeviceGeometry`).
+        :class:`~leman.loaders.DeviceGeometry`).  The line is fitted against
+        ``ef`` whichever quantity the scan's sweep axis was declared as.  A nest
+        is refused: its points differ in a second quantity as well as the field.
     x_range : tuple of (E_min, E_max) in eV, optional
         Spectral window for the lineshape fit. Strongly recommended to
         zoom in on the exciton of interest.
@@ -2185,7 +2189,8 @@ def extract_dipole_length(
     Raises
     ------
     ValueError
-        If ``scan.ef`` is ``None``, fewer than 2 usable sweep points remain,
+        If ``scan.ef`` is ``None``, the scan is a nest, fewer than 2 sweep points
+        in *ef_range* have a lineshape fit that converged,
         *method* or *model* is not recognised, or *x_range* selects no point of
         the energy axis.
 
@@ -2211,16 +2216,40 @@ def extract_dipole_length(
     ... )
     >>> print(result)
     """
-    active_range = ef_range
+    if getattr(scan, "ef", None) is None:
+        raise ValueError(
+            "extract_dipole_length(): scan.ef is None, so there is no field to fit "
+            "against. Load the scan with a DeviceGeometry (geometry=) and with gates=."
+        )
+    if getattr(scan, "is_nested", False):
+        raise ValueError(
+            "extract_dipole_length(): the scan is a nest, and one line through all of "
+            "its points would mix the field with the other swept quantity. Pick out "
+            "one line of the nest and fit that."
+        )
 
     track = track_peak_energies(
         scan, method="fit", x_range=x_range,
         model=model, baseline=baseline,
         _stacklevel=5,
     )
+    # The track carries the scan's declared axis, which on a gate sweep is a voltage.
+    ef    = np.asarray(scan.ef, dtype=float)
+    track = replace(track, sweep_values=ef, sweep_label=r"$E_F$", sweep_unit="mV/nm")
 
-    if active_range is not None:
-        ef_ranges    = [active_range]
+    in_range = np.isfinite(ef)
+    if ef_range is not None:
+        in_range &= (ef >= min(ef_range)) & (ef <= max(ef_range))
+    n_fitted = int((in_range & track.converged).sum())
+    if in_range.sum() >= 2 > n_fitted:
+        raise ValueError(
+            f"extract_dipole_length(): the lineshape fit converged at {n_fitted} of the "
+            f"{int(in_range.sum())} sweep points in the field range; a line needs at "
+            f"least 2. Check x_range= and model= against one of the spectra."
+        )
+
+    if ef_range is not None:
+        ef_ranges    = [ef_range]
         index_ranges = None
     else:
         ef_ranges    = None
@@ -2260,7 +2289,8 @@ class PeakTrack:
         Unit string for the sweep axis (e.g. ``"mV/nm"``, ``"µW"``,
         ``""``).
     peak_energies   : np.ndarray
-        Peak energy at each sweep point (eV).
+        Peak energy at each sweep point (eV).  ``NaN``, like the amplitude,
+        error and area, where the peak was not found.
     peak_amplitudes : np.ndarray
         Peak intensity at each sweep point (detector counts).
         For ``method="argmax"`` this is the spectral maximum within the
@@ -2382,20 +2412,24 @@ def track_peak_energies(
             model=model, sweep_mask=None, baseline=baseline,
             stacklevel=_stacklevel,
         )
-        peak_energies   = np.array([r.params["center"] for r in results])
-        peak_amplitudes = np.array([r.params["amplitude"] for r in results])
-        peak_errors     = np.array([r.errors["center"] for r in results])
-        converged       = np.array([r.converged for r in results])
+        converged = np.array([r.converged for r in results])
+
+        # One value per sweep point, NaN where the fit did not converge: the
+        # parameters are then the guess it started from, which reads as a peak.
+        def per_point(value):
+            return np.array([value(r) if r.converged else np.nan for r in results])
+
+        peak_energies   = per_point(lambda r: r.params["center"])
+        peak_amplitudes = per_point(lambda r: r.params["amplitude"])
+        peak_errors     = per_point(lambda r: r.errors["center"])
         method_label    = _model_label(
             model, _resolve_baseline(baseline)[0],
         )
         _, area_fn = _sweep_model(model, what="track_peak_energies()")
-        peak_areas = np.array([
-            area_fn(r.params["amplitude"], r.params["fwhm"])
-            if "fwhm" in r.params else np.nan
-            for r in results
-        ])
-        peak_areas[~converged] = np.nan
+        # Both shapes depend on the width squared, so a fit may settle on a negative
+        # one with the same curve; the area must not take its sign.
+        peak_areas = per_point(
+            lambda r: area_fn(r.params["amplitude"], abs(r.params["fwhm"])))
 
         return PeakTrack(
             sweep_values    = sweep_values,
@@ -2742,9 +2776,8 @@ class MultiDipoleResult:
 
     Holds the shared :class:`PeakTrack` and one :class:`DipoleResult` per
     field range.  Each segment's ``DipoleResult`` carries the full peak
-    arrays; its ``converged_mask`` is the boolean mask selecting the sweep
-    points that belong to that range (not a convergence mask in the
-    lineshape-fitting sense).
+    arrays; its ``converged_mask`` selects the sweep points that belong to that
+    range and whose peak was found.
 
     Attributes
     ----------
@@ -2920,7 +2953,7 @@ def extract_dipole_lengths(
             ),
             r_squared              = seg.r_squared,
             peak_model             = track.method,
-            converged_mask         = seg.mask,
+            converged_mask         = seg.mask & track.converged,
             method                 = fit_method,
             n_bootstrap            = (
                 n_bootstrap if fit_method == "bootstrap" else None
