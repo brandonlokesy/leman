@@ -31,7 +31,7 @@ from pathlib import Path
 
 from . import processing
 
-from leman.loaders import _ACImg
+from .loaders import _ACImg, _resolve_frame
 
 # ---------------------------------------------------------------------------
 # Result container
@@ -260,13 +260,16 @@ def analyse_diffusion_cloud(
     Parameters
     ----------
     image : np.ndarray, str, pathlib.Path, or _ACImg
-        Background-subtracted PL image. Accepted inputs are:
+        PL image. Accepted inputs are:
 
         - a 2D NumPy array with shape (H, W),
         - a path to a CSV file, or
-        - an instance of _ACImg or any of its subclasses.
+        - a loaded image, e.g. :class:`~leman.loaders.ACImg`.  One loaded with
+          a ``bg_region=`` is analysed background-subtracted.
 
-        Image data should be numeric (float or int).
+        The threshold is a fraction of the image maximum, so a pedestal left in the
+        image enlarges the cloud, up to the whole frame. Remove it with *bg_region*
+        here or on the loader.
     threshold : float or ``"otsu"``
         Threshold mode:
         - 1/e threshold (default) — threshold = image.max() / e.
@@ -279,6 +282,11 @@ def analyse_diffusion_cloud(
     keep_largest : bool
         If ``True``, retain only the largest connected region above the
         threshold (suppresses noise blobs).
+    bg_region : tuple of slice, optional
+        ``(row_slice, col_slice)`` of a dark patch whose level is subtracted from
+        the whole image. Takes the place of a region the image was loaded with.
+    bg_stat : {``"median"``, ``"mean"``}
+        Statistic taken over *bg_region*.
     pixel_scale : float, optional
         Physical size of one pixel in real-space units (e.g. µm/px).
         When supplied, ``x_real``, ``y_real``, and ``area_real`` are
@@ -426,8 +434,10 @@ def analyse_diffusion_sequence(
     Parameters
     ----------
     frames : list of np.ndarray or ACImgSweep
-        Image sequence.
-    threshold, smooth_sigma, keep_largest, pixel_scale, scale_units, origin
+        Image sequence. A scan loaded with a ``bg_region=`` is analysed
+        background-subtracted.
+    threshold, smooth_sigma, keep_largest, roi, bg_region, bg_stat, pixel_scale, \
+scale_units, origin
         Forwarded to :func:`analyse_diffusion_cloud` for every frame.
         Threshold mode:
         - 1/e threshold (default) — threshold = image.max() / e.
@@ -446,17 +456,11 @@ def analyse_diffusion_sequence(
     -------
     DiffusionSequenceResult
     """
-    # Support both a raw list of arrays and a scan object.
-    # ACImgSweep.load_frame() returns the raw numeric array —
-    # background subtraction has NOT happened yet — so we can pass bg_region
-    # straight through to analyse_diffusion_cloud.
-    #
-    # If the caller passes a list of _ACImg instances that were
-    # constructed with a bg_region, _load_image will use img_raw (the
-    # un-subtracted array) and analyse_diffusion_cloud will apply bg_region
-    # once.  There is therefore no double-subtraction risk in either path.
+    # A scan object is read through _resolve_frame, which gives the corrected frame
+    # when the scan declares a bg_region; _load_image does the same for a list of
+    # images.  See there for why a bg_region passed here cannot subtract twice.
     if hasattr(frames, "load_frame") and hasattr(frames, "n_frames"):
-        imgs = [frames.load_frame(i) for i in range(frames.n_frames)]
+        imgs = [_resolve_frame(frames, i) for i in range(frames.n_frames)]
     else:
         imgs = list(frames)
 
@@ -545,12 +549,11 @@ def _load_image(
         return np.loadtxt(image, delimiter=",")
 
     if isinstance(image, _ACImg):
-        # Return the RAW image array so that any bg_region passed to
-        # analyse_diffusion_cloud is the *only* place subtraction happens.
-        # _ACImg.img is already bg-subtracted when bg_region was
-        # supplied at construction time; using img_raw here avoids a second
-        # subtraction when the caller passes the same bg_region to this function.
-        return np.asarray(image.img_raw, dtype=float)
+        # .img, not .img_raw: it is corrected when the image declares a bg_region,
+        # and an uncorrected pedestal sets the threshold.  A region passed to the
+        # analysis as well is safe on top of it, because both take off a constant —
+        # the second pass removes whatever the first left in *its* region.
+        return np.asarray(image.img, dtype=float)
 
     return np.asarray(image, dtype=float)
 

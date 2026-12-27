@@ -143,5 +143,6 @@ Ordered by number, which is allocation order — see the `Date` column for chron
 | [0042](0042-a-micrograph-crop-is-numpy-slices.md) | A micrograph is cropped with one `(rows, columns)` pair of slices | 2026-11-26 | Accepted |
 | [0043](0043-a-contrast-takes-its-background-off-both-spectra.md) | A contrast takes its background off both spectra | 2026-12-27 | Accepted |
 | [0044](0044-only-a-known-suffix-makes-out-a-filename.md) | Only a suffix the converter writes makes `out=` a filename | 2026-12-27 | Accepted |
+| [0045](0045-the-cloud-analysis-uses-the-region-the-image-declares.md) | The cloud analysis uses the background region the image declares | 2026-12-27 | Accepted |
 
 This table is the one mutable part of the folder.

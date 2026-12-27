@@ -1,15 +1,10 @@
 """
-Tests for the diffusion-cloud analysis/plotting double-subtraction fix (A5).
+Tests for the diffusion-cloud analysis and its plots.
 
-``analyse_diffusion_cloud`` and ``plot_diffusion_cloud`` accept both a bare
-2-D array and an ``_ACImg``-family object (which may already be
-background-subtracted, from a ``bg_region`` passed at *construction* time).
-The bug: handing the plotting function's already-corrected ``.img`` array
-to the analysis function, plus a *second* ``bg_region``, subtracted twice.
-The fix relies on passing the image *object* through so ``_load_image`` can
-apply its own "use img_raw for an _ACImg" rule, and on
-``DiffusionResult.image`` carrying the array that was actually analysed
-(what a caller should display), rather than every caller re-deriving it.
+The background is the part with two places to declare it: on the loader, when the
+image is read, and on the analysis call.  Either one alone has to be enough, both
+together have to remove one pedestal, and ``DiffusionResult.image`` has to carry the
+array that was actually analysed, which is what a caller should display.
 """
 
 import matplotlib
@@ -22,7 +17,7 @@ from leman.diffusion import (
     analyse_diffusion_cloud,
     analyse_diffusion_sequence,
 )
-from leman.loaders import ACImg
+from leman.loaders import ACImg, ACImgSweep
 
 BG_LEVEL  = 50.0
 BG_REGION = (slice(0, 3), slice(0, 3))  # flat corner patch, away from the cloud
@@ -65,6 +60,52 @@ def test_analyse_diffusion_cloud_on_a_bare_array_still_subtracts_once(tmp_path):
 
     result = analyse_diffusion_cloud(img, bg_region=BG_REGION, smooth_sigma=0.0)
     assert np.allclose(result.image[BG_REGION], 0.0, atol=1e-9)
+
+
+CLOUD_AREA = 9.0            # _make_image's 3 x 3 patch, whatever it sits on
+
+
+def test_a_region_declared_on_the_image_reaches_the_analysis(tmp_path):
+    # Without it the threshold is a fraction of the pedestal and the "cloud" is the
+    # whole frame.
+    path = tmp_path / "frame.csv"
+    img  = np.full((10, 10), 600.0)
+    img[5:8, 5:8] += 500.0
+    np.savetxt(path, img, delimiter=",")
+
+    declared = analyse_diffusion_cloud(ACImg(path, bg_region=BG_REGION))
+    passed   = analyse_diffusion_cloud(ACImg(path), bg_region=BG_REGION)
+    assert declared.area_px2 == passed.area_px2 == CLOUD_AREA
+    assert np.array_equal(declared.image, passed.image)
+
+
+def test_a_region_declared_on_the_scan_reaches_every_frame(tmp_path):
+    for i in range(3):
+        img = np.full((10, 10), 600.0)
+        img[5:8, 5:8] += 500.0 + i
+        np.savetxt(tmp_path / f"pl_iter_{i}.csv", img, delimiter=",")
+    kwargs = dict(smooth_sigma=0.0)
+
+    declared = analyse_diffusion_sequence(
+        ACImgSweep(tmp_path, prefix="pl_", bg_region=BG_REGION), **kwargs)
+    passed   = analyse_diffusion_sequence(
+        ACImgSweep(tmp_path, prefix="pl_"), bg_region=BG_REGION, **kwargs)
+    assert [f.area_px2 for f in declared.frames] == [CLOUD_AREA] * 3
+    assert [f.area_px2 for f in passed.frames]   == [CLOUD_AREA] * 3
+
+
+def test_a_region_given_to_the_analysis_replaces_the_declared_one(tmp_path):
+    # Two different patches, 50 counts apart.  The result is the one asked for here,
+    # not the sum of both.
+    path = tmp_path / "frame.csv"
+    img  = np.full((10, 10), 600.0)
+    img[:3, 7:] = 650.0
+    img[5:8, 5:8] += 500.0
+    np.savetxt(path, img, delimiter=",")
+    other = (slice(0, 3), slice(7, 10))
+
+    result = analyse_diffusion_cloud(ACImg(path, bg_region=BG_REGION), bg_region=other)
+    assert np.allclose(result.image, img - 650.0)
 
 
 def test_plot_diffusion_cloud_displays_the_same_array_it_analysed(tmp_path):

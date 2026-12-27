@@ -4129,10 +4129,7 @@ def plot_diffusion_cloud(
         centroid and area without a separate call.
     """
     if result is None:
-        # Pass the image object/path/array straight through -- _load_image
-        # already knows to use an _ACImg's *raw* array so that the
-        # bg_region below is the only subtraction that happens. Handing it
-        # an already-corrected `.img` here would subtract twice.
+        # The image object itself, so a bg_region declared on it is found.
         result = _diffusion.analyse_diffusion_cloud(
             image,
             threshold    = threshold,
@@ -4526,7 +4523,7 @@ class DiffusionCloudPanel(AnimationPanel):
         if self.show_bg_region:
             processing._draw_region_box(
                 ax,
-                self._bg_region if self._bg_region is not None else getattr(seq, "bg_region", None),
+                self._bg_region if self._bg_region is not None else getattr(self.scan, "bg_region", None),
                 self.bg_region_color, label="bg region",
             )
 

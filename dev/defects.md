@@ -1521,8 +1521,8 @@ reports success. *Fix:* only the suffixes this package writes name a file.
 `uint16` is 4464, and −1 is 65535. `"auto"` does the same above `uint32`. *Fix:* a forced
 type refuses; `"auto"` falls back to `float32`.
 
-**A40. A loader's `bg_region=` is ignored by the cloud analysis.** — *open*
-**S1** **[verified by running]** `diffusion._load_image` reads `img_raw` and applies only
+**A40. A loader's `bg_region=` is ignored by the cloud analysis.**
+**[FIXED — 2026-12-27]** **S1** **[verified by running]** `diffusion._load_image` reads `img_raw` and applies only
 the region passed to the analysis call. With the region declared on the image instead, the
 threshold is taken on the pedestal and the "cloud" is the whole frame: 261121 px² against
 2622 px². *Fix:* fall back to the object's own corrected frame. The fear behind reading
