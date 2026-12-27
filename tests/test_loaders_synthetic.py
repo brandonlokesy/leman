@@ -203,3 +203,22 @@ def test_fit_recovers_the_line_it_was_built_with():
     for r in fit_scan_peak(_scan()):
         assert r.params["center"] == pytest.approx(CENTRE, abs=1e-6)
         assert r.params["fwhm"]   == pytest.approx(FWHM, rel=1e-4)
+
+
+def test_bare_auxiliary_arrays_follow_the_order_of_the_axis_given():
+    # An ascending energy grid is stored reversed.  A bare array carries no axis of
+    # its own, so it can only mean the order the spectra came in.
+    background = 1.0 + np.linspace(0.0, 1.0, ENERGY.size)      # rises with energy
+    reference  = 5.0 + np.linspace(0.0, 3.0, ENERGY.size)
+    scan = _scan(_peaks() + background[:, None], bg_spectrum=background,
+                 reference=reference + background, contrast="ratio")
+    assert np.allclose(scan.energy_spectra_bg, _peaks())
+    assert np.allclose(scan.energy_contrast, _peaks() / reference[:, None])
+
+
+def test_bare_auxiliary_arrays_are_untouched_on_a_wavelength_axis():
+    wl         = np.linspace(700.0, 760.0, 61)
+    background = np.linspace(1.0, 2.0, 61)
+    scan = SyntheticSpectralSweep(np.ones((61, 2)), wavelength=wl,
+                                  spectra_type="PL", bg_spectrum=background)
+    assert np.array_equal(scan.bg_spectrum, background)

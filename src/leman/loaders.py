@@ -3480,9 +3480,9 @@ class _Sweep:
         )
 
     def _positional_index(self, index, axis: str, length: int) -> int:
+        """Validate an integer position, accepting Python-style negatives."""
         # operator.index rather than int(): int() truncates, so 1.9 would name a
         # point nobody asked for.  NumPy integers pass, floats of any value do not.
-        """Validate an integer position, accepting Python-style negatives."""
         try:
             index = operator.index(index)
         except TypeError:
@@ -6012,7 +6012,8 @@ class SyntheticSpectralSweep(_SpectralSweep):
     bg_region_nm, bg_region_eV : tuple, optional
         Window whose mean is subtracted as a pedestal. At most one.
     bg_spectrum : optional
-        A background on this sweep's own wavelength grid.
+        A background on this sweep's own grid.  A bare array, here and in
+        *reference*, is one value per row of *spectra*, in the same order.
     reference : optional
         A reference spectrum, as measured; supplying it is what opts into
         :attr:`contrast`.  The backgrounds above are taken off it as well.
@@ -6122,6 +6123,9 @@ class SyntheticSpectralSweep(_SpectralSweep):
         )
         self.wavelength = self._payload["wavelength"]   # nm, ascending
         self.spectra    = self._payload["spectra"]      # (n_pixels, n_sweeps)
+        # Where each stored pixel sat in the caller's arrays, for the auxiliary
+        # spectra that arrive without an axis of their own.
+        self._row_order = self._payload["row_order"]
         del self._payload
         self._validate_payload()
 
@@ -6214,11 +6218,27 @@ class SyntheticSpectralSweep(_SpectralSweep):
             "parameters" : rows,
             "metadata"   : {},
             "n_declared" : None,
+            "row_order"  : order,
         }
 
     def _decode(self, path) -> dict:
         """Return the arrays given to the constructor; there is no file."""
         return self._payload
+
+    def _resolve_aux_spectrum(self, spec, name: str) -> np.ndarray:
+        """
+        As for a measured sweep, with a bare array read in the order of *spectra*.
+
+        A bare array has no axis to be checked against, and the caller built it
+        beside the axis they passed, which may be the reverse of the one stored.
+        A path or an object with a ``wavelength`` is on that wavelength axis
+        already and is left alone.
+        """
+        values = super()._resolve_aux_spectrum(spec, name)
+        if (values is None or isinstance(spec, (str, Path))
+                or getattr(spec, "wavelength", None) is not None):
+            return values
+        return values[self._row_order]
 
     def _validate_payload(self) -> None:
         """The shared consistency checks; the rest ran on the caller's arrays."""

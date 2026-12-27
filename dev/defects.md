@@ -1493,7 +1493,7 @@ positive and increasing. Of the 13 committed spectral-layout files that hits the
 spectrum. `0012` already refuses this for `plot_spectrum`. *Fix:* `operator.index`.
 
 **A35. `SyntheticSpectralSweep(energy=…)` re-orders the spectra but not a bare reference.**
-— *open* **S1, synthetic data only.** The `energy=` route sorts the spectra onto a
+**[FIXED — 2026-12-27]** **S1, synthetic data only.** The `energy=` route sorts the spectra onto a
 wavelength axis and leaves a bare `reference=` or `bg_spectrum=` array in the order it
 arrived. *Fix:* apply the same order to both.
 
