@@ -503,6 +503,22 @@ def test_older_major_format_version_is_refused(scan, tmp_path):
         ACSpectralSweep(out)
 
 
+def test_a_failed_overwrite_leaves_the_archive_as_it_was(scan, tmp_path):
+    # The file being replaced may be the only copy of the measurement.
+    out = scan.to_hdf5(tmp_path / "scan.h5")
+    before = out.read_bytes()
+    with pytest.raises(ValueError):
+        scan.to_hdf5(out, overwrite=True, compression="gz")     # not a filter h5py has
+    assert out.read_bytes() == before
+    assert [f.name for f in tmp_path.glob("scan.h5*")] == ["scan.h5"]
+
+
+def test_a_failed_first_write_leaves_nothing_behind(scan, tmp_path):
+    with pytest.raises(ValueError):
+        scan.to_hdf5(tmp_path / "new.h5", compression="gz")
+    assert not list(tmp_path.glob("new.h5*"))
+
+
 def test_read_sweep_returns_the_payload_contract(scan, tmp_path):
     scan.to_hdf5(tmp_path / "scan.h5")
     payload = hdf5.read_sweep(tmp_path / "scan.h5")

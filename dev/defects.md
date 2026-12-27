@@ -1504,8 +1504,8 @@ shows volts as `E_F (mV/nm)`. `extract_dipole_lengths` checks the unit, accepts 
 returns 4.65 nm where the field gives 0.47. *Fix:* the stored label belongs to the stored
 sweep key only; the stored unit also needs the row's scale and unit to be the file's.
 
-**A37. A failed overwrite destroys the archive it was replacing.** — *open*
-**S2** **[verified by running]** `hdf5.write_sweep` opens the target with `"w"`, which
+**A37. A failed overwrite destroys the archive it was replacing.**
+**[FIXED — 2026-12-27]** **S2** **[verified by running]** `hdf5.write_sweep` opens the target with `"w"`, which
 truncates it, before anything has been checked. A mistyped `compression=` leaves a broken
 file where the good one was. *Fix:* write beside it and `os.replace` on success.
 

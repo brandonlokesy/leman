@@ -122,6 +122,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import os
 from pathlib import Path
 
 import h5py
@@ -270,7 +271,8 @@ def write_sweep(
     overwrite : bool
         Replace *path* if it already exists.  Default ``False``, which raises
         ``FileExistsError`` — writing over an existing archive is destructive and
-        so is opt-in.
+        so is opt-in.  The old file is replaced only once the new one is
+        complete, so a write that fails leaves it as it was.
 
     Returns
     -------
@@ -289,6 +291,21 @@ def write_sweep(
         )
     path.parent.mkdir(parents=True, exist_ok=True)
 
+    # Written beside the target and moved over it once complete.  Opening the
+    # target itself with "w" empties it first, so any failure after that point
+    # would cost the archive it was meant to replace.
+    partial = path.with_name(path.name + ".partial")
+    try:
+        _write_file(scan, partial, compression)
+        os.replace(partial, path)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
+    return path
+
+
+def _write_file(scan, path, compression) -> None:
+    """Write every group of the archive for *scan* to a new file at *path*."""
     with h5py.File(path, "w") as hf:
         hf.attrs["format"]          = FORMAT_NAME
         hf.attrs["format_version"]  = FORMAT_VERSION
@@ -436,8 +453,6 @@ def write_sweep(
             )
             dset.attrs["units"] = "counts"
             dset.attrs["axes"]  = f"{kind['name']}, sweep"
-
-    return path
 
 
 def _signal_arrays(scan) -> list:
