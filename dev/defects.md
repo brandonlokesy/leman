@@ -1557,7 +1557,8 @@ folder that does not start at 0.
 lines of a power sweep all carry the same text. *Fix:* read `curated_parameters`; label
 with the coordinate that was swept.
 
-**A45. An up-and-down sweep hides half of itself on a map.** — *open* **S3**
+**A45. An up-and-down sweep hides half of itself on a map.**
+**[FIXED — 2026-12-27]** **S3**
 `plot_spectral_map` places rows at their coordinate, so the return half of a loop is drawn
 over the outward half. Loading warns; the map does not. *Fix for now:* refuse, and name
 `y_axis="index"`, which shows both. Supporting hysteresis properly is a design question.

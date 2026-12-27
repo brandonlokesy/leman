@@ -33,6 +33,8 @@ its limits from the array's own min and max, which a single ``NaN`` makes
 cell being masked is exactly the failure being pinned against.
 """
 
+import warnings
+
 import matplotlib
 matplotlib.use("Agg", force=True)      # headless: render without a display
 
@@ -269,6 +271,61 @@ def test_y_axis_does_not_apply_to_a_nest(nested):
         plotting.plot_spectral_map(nested, slow=SLOW_VALUES[1], y_axis="piezo_y")
 
     assert "y_axis='piezo_y'" in str(excinfo.value)
+
+
+# ---------------------------------------------------------------------------
+# A sweep that turns back
+# ---------------------------------------------------------------------------
+
+def _gate_sweep(tmp_path, volts, sweep="V_A"):
+    n    = len(volts)
+    rows = {label: np.full(n, float(values[0])) for label, values in PARAMS.items()}
+    rows["V_A"] = np.asarray(volts, dtype=float)
+    path = tmp_path / "gate.csv"
+    make_spectral_csv(path, params=rows)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")          # loading a loop warns of the repeats
+        return ACSpectralSweep(str(path), spectra_type="PL", sweep=sweep)
+
+
+UP   = np.arange(-5.0, 5.5, 0.5)
+LOOP = {
+    "up then down"     : np.concatenate([UP, UP[-2::-1]]),
+    "through zero"     : np.concatenate([np.arange(0, 5.5, .5), np.arange(4.5, -5.5, -.5),
+                                         np.arange(-4.5, 0.5, .5)]),
+    "repeated"         : np.concatenate([UP, UP[-2::-1], UP[1:], UP[-2::-1]]),
+    "down then part up": np.concatenate([UP[::-1], UP[1:4]]),
+}
+
+
+@pytest.mark.parametrize("name", LOOP)
+def test_a_sweep_that_turns_back_is_refused(tmp_path, name):
+    scan = _gate_sweep(tmp_path, LOOP[name])
+    with pytest.raises(ValueError, match="turns back at sweep point .*y_axis='index'"):
+        plotting.plot_spectral_map(scan)
+
+    # The way out that the message names keeps every point.
+    mesh = plotting.plot_spectral_map(scan, y_axis="index")[2]
+    assert mesh.get_array().shape[0] == len(LOOP[name])
+
+
+def test_the_refusal_names_the_turning_point(tmp_path):
+    scan = _gate_sweep(tmp_path, LOOP["up then down"])
+    with pytest.raises(ValueError, match="V_A turns back at sweep point 20, where it reads 5"):
+        plotting.plot_spectral_map(scan)
+
+
+@pytest.mark.parametrize("volts", [
+    UP, UP[::-1],
+    np.array([1.0, 1.0]),
+    np.repeat([1.0, 2.0, 3.0], 4) + 1e-6 * np.resize([0, 1, -1], 12),   # plateaus, µV noise
+    np.geomspace(0.1, 300.0, 40) * (1 + 0.01 * np.resize([0, 1, -1], 40)),  # 1 % meter noise
+], ids=["up", "down", "held", "plateaus", "noisy log sweep"])
+def test_a_one_way_sweep_is_drawn_whatever_its_noise(tmp_path, volts):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        mesh = plotting.plot_spectral_map(_gate_sweep(tmp_path, volts))[2]
+    assert mesh.get_array().shape[0] == len(volts)
 
 
 # ---------------------------------------------------------------------------

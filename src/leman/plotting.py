@@ -31,7 +31,7 @@ from .constants import HC_EV_NM, _x_axis_name_unit
 # The spectra- and frame-source registries name attributes on the loader classes,
 # so they live with them; the resolvers are imported here because this is where
 # callers of ``spectra_source=`` and ``frame_source=`` are.
-from .loaders import _SPECTRA_SOURCES, _resolve_spectra, _resolve_frame
+from .loaders import _SPECTRA_SOURCES, _axis_atol, _resolve_spectra, _resolve_frame
 
 # Optional colormap packages (pip install "leman[colormaps]").
 # Imported for their side effect alone: each registers its colormaps into
@@ -614,6 +614,39 @@ def _resolve_sweep_block(scan, *, fast=None, index_fast=None,
     return data, coord, coord_label
 
 
+def _refuse_turning_axis(y: np.ndarray, label: str, what: str) -> None:
+    """
+    Refuse a sweep axis that turns back, since a map draws one pass over the other.
+
+    Judged on how far the axis retreats rather than on its order: readings of a one-way
+    sweep fall slightly out of order wherever a step is smaller than the meter's
+    scatter.  Half a typical step is the distance ``nearest_index`` uses to say that a
+    value is not at a point.
+    """
+    tol   = max(0.5 * float(np.median(np.abs(np.diff(y)))) if y.size > 1 else 0.0,
+                _axis_atol(y))
+    moved = np.flatnonzero(np.abs(y - y[0]) > tol)
+    if moved.size == 0:
+        return
+
+    # Flipped if it starts downwards, so "forward" is always up and the retreat at each
+    # point is the drop from the furthest reached so far.
+    forward = np.sign(y[moved[0]] - y[0]) * y
+    retreat = np.maximum.accumulate(forward) - forward
+    back    = np.flatnonzero(retreat > tol)
+    if back.size == 0:
+        return
+
+    turn = int(np.argmax(forward[:back[0] + 1]))
+    raise ValueError(
+        f"{what}: {label} turns back at sweep point {turn}, where it reads "
+        f"{y[turn]:.4g}. Rows are placed at their coordinate, so the points after it "
+        f"would be drawn over the ones before. y_axis='index' draws every point, in "
+        f"the order measured. If the sweep is a grid of two quantities, declare it "
+        f"with fast_sweep= and slow_sweep= at load time instead."
+    )
+
+
 # ---------------------------------------------------------------------------
 # 2-D map plots
 # ---------------------------------------------------------------------------
@@ -701,6 +734,10 @@ def plot_spectral_map(
         This is **not** *x_axis*'s vocabulary: ``"energy"`` and ``"wavelength"``
         order the detector pixels and are not sweep quantities.
 
+        The quantity has to run one way along the sweep.  One that turns back, as a
+        hysteresis loop does, puts two rows at each coordinate and is refused;
+        ``"index"`` draws such a sweep in the order it was measured.
+
         Flat sweeps only.  On a nest the free axis carries its own coordinate,
         label and unit, and the y-axis follows it.
     x_axis : {"energy", "wavelength"}
@@ -745,7 +782,8 @@ def plot_spectral_map(
     ValueError
         If the nest pinning does not match the scan — none named on a nest, more
         than one named, or any named on a flat sweep; or if *y_axis* is not
-        ``"sweep"`` on a nested scan, or names no quantity this scan holds.  Or
+        ``"sweep"`` on a nested scan, or names no quantity this scan holds; or if
+        the y-axis quantity of a flat sweep turns back on itself.  Or
         if *clim* and *rescale_img* are given together: the limits are read in
         the data's own units, which the rescale replaces.
 
@@ -779,6 +817,8 @@ def plot_spectral_map(
         spectra_source=spectra_source, x_axis=x_axis,
         what="plot_spectral_map()",
     )
+    if not scan.is_nested:
+        _refuse_turning_axis(y, ylabel, "plot_spectral_map()")
 
     # Copied because the filters below build on it, and because a pinned nest
     # arrives as a view into the scan's own array — see get_spectrum_at — which
