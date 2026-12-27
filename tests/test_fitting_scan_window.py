@@ -314,3 +314,84 @@ def test_a_gate_voltage_sweep_gives_the_dipole_its_field_gives(field_scan):
 def test_a_dipole_needs_a_field(scan):
     with pytest.raises(ValueError, match="DeviceGeometry"):
         fitting.extract_dipole_length(scan, x_range=WINDOW_EV)
+
+
+# ---------------------------------------------------------------------------
+# A nest: two quantities change, and a line can only be about one
+# ---------------------------------------------------------------------------
+
+N_POWER, N_VOLT = 5, 3
+POWERS          = np.array([1.0, 2.0, 4.0, 8.0, 16.0])              # µW
+EXPONENT        = 1.5
+SHIFT_NM        = np.array([0.0, 2.0, 4.0])                         # one per voltage
+
+
+def _nest(tmp_path, sweep):
+    """
+    Power run inside gate voltage: 5 powers at each of 3 voltages.
+
+    Along power the height follows P**1.5 and the peak stays put; each voltage step
+    doubles the height and moves the peak by 2 nm.
+    """
+    power  = np.tile(POWERS, N_VOLT)
+    height = 200.0 * power ** EXPONENT * np.repeat([1.0, 2.0, 4.0], N_POWER)
+    centre = 799.0 + np.repeat(SHIFT_NM, N_POWER)
+    # (n_pixels, 1) axis against (1, n_sweeps) peaks, as in _lorentzian_sweeps.
+    counts = PEDESTAL + height[None, :] / (
+        1.0 + ((WAVELENGTH_NM[:, None] - centre[None, :]) / (0.5 * FWHM_NM)) ** 2)
+    path   = tmp_path / "nest.csv"
+    make_spectral_csv(
+        path, roi1=counts, wavelength=WAVELENGTH_NM,
+        params={"V_A": np.repeat([0.0, 0.5, 1.0], N_POWER),
+                "V_B": np.repeat([0.0, -0.5, -1.0], N_POWER),
+                "Excitation Power": power / 0.303e6})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")               # the axis repeats, by construction
+        return ACSpectralSweep(
+            str(path), spectra_type="PL", gates=GATES, sweep=sweep,
+            fast_sweep="power", slow_sweep="top_voltage",
+            geometry=DeviceGeometry(tmdc_stack=[StackLayer("WSe2")],
+                                    d_hbn_top=50.0, d_hbn_bottom=50.0))
+
+
+@pytest.mark.parametrize("extract, sweep", [
+    (fitting.extract_amplitude_scaling, "power"),
+    (fitting.extract_energy_shift,      "power"),
+    (fitting.extract_energy_shift,      None),
+    (fitting.extract_dipole_lengths,    "electric_field"),
+])
+@pytest.mark.parametrize("of", ["scan", "track"])
+def test_a_line_across_a_nest_is_refused(tmp_path, extract, sweep, of):
+    source = _nest(tmp_path, sweep)
+    if of == "track":
+        source = fitting.track_peak_energies(source)
+    with pytest.raises(ValueError, match="both quantities change"):
+        extract(source, index_ranges=[(0, N_POWER * N_VOLT - 1)])
+
+
+def test_a_dipole_across_a_nest_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="both quantities change"):
+        fitting.extract_dipole_length(_nest(tmp_path, None))
+
+
+def test_one_line_of_a_nest_can_be_fitted(tmp_path):
+    # Every power at one voltage, once per voltage.
+    lines  = [(i * N_POWER, (i + 1) * N_POWER - 1) for i in range(N_VOLT)]
+    result = fitting.extract_amplitude_scaling(
+        _nest(tmp_path, "power"), index_ranges=lines, track_method="fit")
+    assert [s.exponent for s in result.segments] == pytest.approx([EXPONENT] * N_VOLT)
+
+    # And the other way: every voltage at one power, which is every fifth point.
+    across = [(i * N_POWER, i * N_POWER) for i in range(N_VOLT)]
+    shift  = fitting.extract_energy_shift(
+        _nest(tmp_path, "top_voltage"), index_ranges=[across], track_method="fit")
+    energy = 1239.84198 / (799.0 + SHIFT_NM)
+    assert shift.segments[0].slope == pytest.approx(
+        np.polyfit([0.0, 0.5, 1.0], energy, 1)[0], rel=1e-3)
+
+
+@pytest.mark.parametrize("nested", [True, False])
+def test_a_power_law_against_the_point_number_is_refused(tmp_path, scan, nested):
+    source = _nest(tmp_path, None) if nested else scan
+    with pytest.raises(ValueError, match="point number"):
+        fitting.extract_amplitude_scaling(source, index_ranges=[(0, 2)])

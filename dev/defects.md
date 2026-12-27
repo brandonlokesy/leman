@@ -1604,10 +1604,13 @@ fails a dipole length is still returned. `extract_dipole_length` also refuses a 
 sweep on a scan that has `ef`. Both arrived when it was folded into
 `extract_dipole_lengths`. *Fix:* NaN for a fit that did not converge; restore the refusal.
 
-**A51. Power-law and energy-shift fits accept a nest.** — *open* **S1**
+**A51. Power-law and energy-shift fits accept a nest.**
+**[FIXED — 2026-12-27]** **S1**
 `extract_amplitude_scaling` and `extract_energy_shift` fit a voltage × power nest against
 the flat point number and report an exponent. *Fix:* refuse a nest, and refuse a power law
-against the index.
+against the index. *Fixed* for every straight-line fit, the dipole ones included, and by
+range rather than outright: a range that stays on one line of the nest is still fitted,
+since `index_ranges=[(0, 9)]` on a scan loaded with `sweep="power"` was right before.
 
 **A52. `normalise_area(x=…)` raises.** — *open* **S2** **[verified by running]** It calls
 `np.trapz`, removed from NumPy. *Fix:* `scipy.integrate.trapezoid`, with the sign corrected

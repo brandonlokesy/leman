@@ -2132,7 +2132,8 @@ def extract_dipole_length(
         Must have ``ef`` set (requires a
         :class:`~leman.loaders.DeviceGeometry`).  The line is fitted against
         ``ef`` whichever quantity the scan's sweep axis was declared as.  A nest
-        is refused: its points differ in a second quantity as well as the field.
+        is refused; use :func:`extract_dipole_lengths` with *index_ranges* that
+        each cover one line of it.
     x_range : tuple of (E_min, E_max) in eV, optional
         Spectral window for the lineshape fit. Strongly recommended to
         zoom in on the exciton of interest.
@@ -2221,13 +2222,6 @@ def extract_dipole_length(
             "extract_dipole_length(): scan.ef is None, so there is no field to fit "
             "against. Load the scan with a DeviceGeometry (geometry=) and with gates=."
         )
-    if getattr(scan, "is_nested", False):
-        raise ValueError(
-            "extract_dipole_length(): the scan is a nest, and one line through all of "
-            "its points would mix the field with the other swept quantity. Pick out "
-            "one line of the nest and fit that."
-        )
-
     track = track_peak_energies(
         scan, method="fit", x_range=x_range,
         model=model, baseline=baseline,
@@ -2235,7 +2229,8 @@ def extract_dipole_length(
     )
     # The track carries the scan's declared axis, which on a gate sweep is a voltage.
     ef    = np.asarray(scan.ef, dtype=float)
-    track = replace(track, sweep_values=ef, sweep_label=r"$E_F$", sweep_unit="mV/nm")
+    track = replace(track, sweep_values=ef, sweep_label=r"$E_F$", sweep_unit="mV/nm",
+                    sweep_type="electric_field")
 
     in_range = np.isfinite(ef)
     if ef_range is not None:
@@ -2309,6 +2304,11 @@ class PeakTrack:
         ``peak_amplitudes``, is proportional to the emitted photon number
         when the linewidth changes across the sweep.  ``None`` when the
         tracking method has no lineshape (``"argmax"``).
+    sweep_type      : str or None
+        The scan's own name for its sweep axis (``"power"``, ``"index"``, a
+        parameter row, …), or ``None`` where the track was not made from a scan.
+    nesting         : SweepNesting or None
+        The scan's declared nest.  ``None`` when the sweep is flat.
     """
     sweep_values    : np.ndarray
     sweep_label     : str
@@ -2319,6 +2319,8 @@ class PeakTrack:
     converged       : np.ndarray
     method          : str
     peak_areas      : np.ndarray = None
+    sweep_type      : str = None
+    nesting         : object = None
 
     def __repr__(self) -> str:
         n = len(self.peak_energies)
@@ -2335,6 +2337,17 @@ class PeakTrack:
             f"  Peak range    : {lo:.4f} – {hi:.4f} eV\n"
             f"  Converged     : {self.converged.sum()} / {n}"
         )
+
+
+def _sweep_fields(scan) -> dict:
+    """What a :class:`PeakTrack` records about the sweep of the scan it came from."""
+    return {
+        "sweep_values": scan.sweep_axis,
+        "sweep_label" : scan.sweep_label,
+        "sweep_unit"  : scan.sweep_unit,
+        "sweep_type"  : getattr(scan, "sweep_type", None),
+        "nesting"     : getattr(scan, "nesting", None),
+    }
 
 
 def track_peak_energies(
@@ -2402,10 +2415,6 @@ def track_peak_energies(
                 f"ACSpectralSweep, BTSpectralSweep, or similar."
             )
 
-    sweep_values = scan.sweep_axis
-    sweep_label  = scan.sweep_label
-    sweep_unit   = scan.sweep_unit
-
     if method == "fit":
         results = _fit_scan_peak(
             scan, x_axis="energy", x_range=x_range,
@@ -2432,9 +2441,7 @@ def track_peak_energies(
             lambda r: area_fn(r.params["amplitude"], abs(r.params["fwhm"])))
 
         return PeakTrack(
-            sweep_values    = sweep_values,
-            sweep_label     = sweep_label,
-            sweep_unit      = sweep_unit,
+            **_sweep_fields(scan),
             peak_energies   = peak_energies,
             peak_amplitudes = peak_amplitudes,
             peak_errors     = peak_errors,
@@ -2466,9 +2473,7 @@ def track_peak_energies(
     converged       = np.ones(len(peak_energies), dtype=bool)
 
     return PeakTrack(
-        sweep_values    = sweep_values,
-        sweep_label     = sweep_label,
-        sweep_unit      = sweep_unit,
+        **_sweep_fields(scan),
         peak_energies   = peak_energies,
         peak_amplitudes = peak_amplitudes,
         peak_errors     = peak_errors,
@@ -2633,6 +2638,32 @@ def _resolve_sweep_ranges(
     return masks
 
 
+def _refuse_mixed_nest(nesting, masks: list) -> None:
+    """
+    Refuse a range that runs across the lines of a nest.
+
+    The points along one line of a nest differ in one quantity.  Taken across lines
+    they differ in two, and a line fitted through them has a slope that belongs to
+    neither.  *masks* are the boolean ranges, shape ``(n_sweeps,)`` each.
+    """
+    if nesting is None:
+        return
+    for i, mask in enumerate(masks):
+        # The fast axis runs to completion inside each step of the slow one, so a
+        # flat index splits into (line along fast, position on it).
+        slow, fast = np.divmod(np.flatnonzero(mask), nesting.n_fast)
+        if np.unique(slow).size > 1 and np.unique(fast).size > 1:
+            raise ValueError(
+                f"Range {i} takes in {mask.sum()} points of a nest, "
+                f"{nesting.fast_label} ({nesting.n_fast}, fast) × "
+                f"{nesting.slow_label} ({nesting.n_slow}, slow), across which both "
+                f"quantities change; one line through them has no single meaning. "
+                f"Give index_ranges= that each stay on one line of the nest, e.g. "
+                f"(0, {nesting.n_fast - 1}) for the first, and load the scan with "
+                f"sweep= naming the quantity that changes along it."
+            )
+
+
 @dataclass
 class _LinearSegment:
     """Raw per-range linear fit result (private, converted by public wrappers)."""
@@ -2658,6 +2689,7 @@ def _extract_linear_fits(
     param_name   : str = "coord_ranges",
     stacklevel   : int = 3,
     masks        : list = None,
+    nesting      = None,
 ) -> list:
     """
     Fit a line within each coordinate or index range.
@@ -2694,6 +2726,9 @@ def _extract_linear_fits(
         transformed coordinate (e.g. log of the sweep) but the ranges are
         stated in the raw sweep coordinate: build the masks on the raw
         values, then fit the transformed ones.
+    nesting : SweepNesting, optional
+        The nest the sweep points belong to.  A range that leaves one line of
+        it is refused.
 
     Returns
     -------
@@ -2711,6 +2746,7 @@ def _extract_linear_fits(
             x_values, coord_ranges, index_ranges, n_sweeps,
             unit=unit, param_name=param_name,
         )
+    _refuse_mixed_nest(nesting, masks)
 
     segments = []
     for i, mask in enumerate(masks):
@@ -2880,7 +2916,8 @@ def extract_dipole_lengths(
     ValueError
         If the sweep is not electric field (unit ``"mV/nm"``), both or
         neither range arguments are given, a range selects fewer than 2
-        points, or *fit_method* is not recognised.
+        points or, on a nest, does not stay on one line of it, or
+        *fit_method* is not recognised.
 
     Examples
     --------
@@ -2927,6 +2964,7 @@ def extract_dipole_lengths(
         rng=rng,
         unit=track.sweep_unit,
         param_name="ef_ranges",
+        nesting=track.nesting,
     )
 
     # --- Convert raw slopes to dipole lengths ---
@@ -3121,6 +3159,13 @@ def extract_amplitude_scaling(
     Returns
     -------
     AmplitudeScalingResult
+
+    Raises
+    ------
+    ValueError
+        If the scan's sweep axis is the point number, if both or neither range
+        arguments are given, if a range selects fewer than 2 points, or if the scan
+        is a nest and a range does not stay on one line of it.
     """
     _INTENSITIES = ("area", "height")
     if intensity not in _INTENSITIES:
@@ -3134,6 +3179,13 @@ def extract_amplitude_scaling(
     else:
         track = track_peak_energies(
             source, method=track_method, x_range=x_range,
+        )
+
+    if track.sweep_type == "index":
+        raise ValueError(
+            "extract_amplitude_scaling() fits a power law in the swept quantity, and "
+            "this scan's sweep axis is the point number. Load it with sweep= naming "
+            "what was swept, e.g. sweep='power'."
         )
 
     if intensity == "area" and track.peak_areas is None:
@@ -3196,6 +3248,7 @@ def extract_amplitude_scaling(
         unit=track.sweep_unit,
         param_name="coord_ranges",
         masks=masks,
+        nesting=track.nesting,
     )
 
     segments = [
@@ -3344,6 +3397,13 @@ def extract_energy_shift(
     Returns
     -------
     EnergyShiftResult
+
+    Raises
+    ------
+    ValueError
+        If both or neither range arguments are given, if a range selects fewer than
+        2 points, or if the scan is a nest and a range does not stay on one line of
+        it.
     """
     if isinstance(source, PeakTrack):
         track = source
@@ -3364,6 +3424,7 @@ def extract_energy_shift(
         rng=rng,
         unit=track.sweep_unit,
         param_name="coord_ranges",
+        nesting=track.nesting,
     )
 
     segments = [
@@ -3663,16 +3724,10 @@ def track_multi_peak_energies(
                 UserWarning, stacklevel=2,
             )
 
-    sweep_values = scan.sweep_axis
-    sweep_label  = scan.sweep_label
-    sweep_unit   = scan.sweep_unit
-
     tracks = []
     for k in range(n_peaks):
         tracks.append(PeakTrack(
-            sweep_values    = sweep_values,
-            sweep_label     = sweep_label,
-            sweep_unit      = sweep_unit,
+            **_sweep_fields(scan),
             peak_energies   = all_centers[k],
             peak_amplitudes = all_amps[k],
             peak_errors     = all_errors[k],
