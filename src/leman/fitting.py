@@ -16,7 +16,7 @@ import warnings
 
 import numpy as np
 from scipy.optimize import curve_fit
-from scipy.signal import find_peaks
+from scipy.signal import find_peaks, peak_prominences
 
 from . import constants, processing
 from .constants import _x_axis_name_unit
@@ -563,6 +563,21 @@ def fit_voigt(
                              peak_names=_VOIGT_PARAM_NAMES)
 
 
+def _seed_positions(y: np.ndarray, n_peaks, peak_kwargs) -> np.ndarray:
+    """
+    Indices of the peaks an unseeded multi-peak fit starts from.
+
+    Ranked by prominence, the height above the higher of the two dips either side,
+    rather than by height: every noise maximum on the flank of a tall peak is higher
+    than a separate weaker peak, but none of them stands out from the flank.
+    """
+    peaks, _ = find_peaks(y, **{"height": y.max() * 0.1, **(peak_kwargs or {})})
+    if n_peaks is None:
+        return peaks
+    ranked = np.argsort(peak_prominences(y, peaks)[0])[::-1]
+    return peaks[ranked[:n_peaks]]
+
+
 # The line shapes a sweep can be tracked with: the fitter, and the integral of the
 # same shape, kept together so an area is never worked out for a peak that was not
 # the one fitted.
@@ -603,7 +618,10 @@ def fit_multi_lorentzian(
     ----------
     x, y : array-like
     n_peaks : int, optional
-        Number of peaks. Inferred from ``p0`` length if not given.
+        Number of peaks. Inferred from ``p0`` length if not given. With
+        automatic detection, the *n_peaks* that stand out most from what
+        surrounds them (``scipy.signal.peak_prominences``) are kept, most
+        prominent first.
     p0 : list of (amp, center, fwhm) per peak, optional
         If ``None``, peaks are found automatically via
         ``scipy.signal.find_peaks``. The baseline is seeded automatically;
@@ -614,7 +632,8 @@ def fit_multi_lorentzian(
         peak parameters alone are extended with unbounded baseline entries.
     peak_kwargs : dict, optional
         Extra kwargs forwarded to ``scipy.signal.find_peaks`` during
-        automatic peak detection.
+        automatic peak detection. ``height`` defaults to a tenth of the
+        highest count.
     baseline : {"constant", "linear", "none"}
         Baseline added to the summed peaks — see :func:`fit_lorentzian`.
         Overlapping wings make the baseline harder to separate here than in
@@ -635,13 +654,8 @@ def fit_multi_lorentzian(
     base_p0, level = _baseline_p0(key, x, y)
 
     if p0 is None:
-        pk_kw = peak_kwargs or {}
-        peaks, _ = find_peaks(y, height=y.max() * 0.1, **pk_kw)
-        if n_peaks is not None:
-            order = np.argsort(y[peaks])[::-1]
-            peaks = peaks[order[:n_peaks]]
         p0 = []
-        for pk in peaks:
+        for pk in _seed_positions(y, n_peaks, peak_kwargs):
             # Height above the pedestal, not above zero.
             amp = float(y[pk]) - level
             if not np.isfinite(amp) or amp <= 0:
@@ -708,7 +722,8 @@ def fit_multi_voigt(
     ----------
     x, y : array-like
     n_peaks : int, optional
-        Number of peaks. Inferred from ``p0`` length if not given.
+        Number of peaks. Inferred from ``p0`` length if not given. With
+        automatic detection, chosen as in :func:`fit_multi_lorentzian`.
     p0 : list of (amp, center, fwhm_g, fwhm_l) per peak, optional
         If ``None``, peaks are found automatically via
         ``scipy.signal.find_peaks``, with the Gaussian and Lorentzian widths
@@ -723,7 +738,8 @@ def fit_multi_voigt(
         peak parameters alone are extended with unbounded baseline entries.
     peak_kwargs : dict, optional
         Extra kwargs forwarded to ``scipy.signal.find_peaks`` during
-        automatic peak detection.
+        automatic peak detection. ``height`` defaults to a tenth of the
+        highest count.
     baseline : {"constant", "linear", "none"}
         As :func:`fit_multi_lorentzian`.
 
@@ -753,13 +769,8 @@ def fit_multi_voigt(
     base_p0, level = _baseline_p0(key, x, y)
 
     if p0 is None:
-        pk_kw = peak_kwargs or {}
-        peaks, _ = find_peaks(y, height=y.max() * 0.1, **pk_kw)
-        if n_peaks is not None:
-            order = np.argsort(y[peaks])[::-1]
-            peaks = peaks[order[:n_peaks]]
         p0 = []
-        for pk in peaks:
+        for pk in _seed_positions(y, n_peaks, peak_kwargs):
             # Height above the pedestal, not above zero.
             amp = float(y[pk]) - level
             if not np.isfinite(amp) or amp <= 0:

@@ -18,6 +18,7 @@ from leman.fitting import (
     classify_raman_layer,
     extract_fit_param_map,
     find_extra_peaks,
+    fit_multi_lorentzian,
     fit_multi_voigt,
     fit_raman_modes,
     fit_voigt,
@@ -161,6 +162,26 @@ def test_fit_multi_voigt_auto_detects_peaks_without_p0():
     centers = sorted(v for k, v in result.params.items() if k.startswith("center"))
     assert centers[0] == pytest.approx(25.0, abs=0.5)
     assert centers[1] == pytest.approx(75.0, abs=0.5)
+
+
+@pytest.mark.parametrize("fit", [fit_multi_lorentzian, fit_multi_voigt])
+def test_automatic_seeds_go_to_separate_peaks_not_to_noise_on_the_tallest(fit):
+    # A broad strong peak with counting noise carries many local maxima higher than the
+    # whole of the weaker peak beside it.
+    clean = lorentzian(X, 1000.0, 30.0, 12.0) + lorentzian(X, 250.0, 75.0, 6.0) + 50.0
+    y     = np.random.default_rng(0).poisson(clean).astype(float)
+    result = fit(X, y, n_peaks=2)
+    centers = sorted(v for k, v in result.params.items() if k.startswith("center_"))
+    assert centers == pytest.approx([30.0, 75.0], abs=0.5)
+
+
+@pytest.mark.parametrize("fit", [fit_multi_lorentzian, fit_multi_voigt])
+def test_the_detection_height_can_be_set(fit):
+    # 5% of the tall peak, so below the default threshold and found only when asked for.
+    y = lorentzian(X, 1000.0, 30.0, 4.0) + lorentzian(X, 50.0, 75.0, 4.0)
+    count = lambda r: sum(k.startswith("center_") for k in r.params)
+    assert count(fit(X, y)) == 1
+    assert count(fit(X, y, peak_kwargs={"height": 20.0})) == 2
 
 
 # ---------------------------------------------------------------------------

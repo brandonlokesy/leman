@@ -1591,7 +1591,8 @@ On the position scan the notebook uses, X0 at (0, 0) now reads 1.701 eV instead 
 XT sits exactly on its lower limit, 1.650 eV, at two of the four positions, so the limit and
 not the data sets it there; nothing reports that (**A59**).
 
-**A49. Automatic seeding places several peaks on the tallest one.** — *open* **S1**
+**A49. Automatic seeding places several peaks on the tallest one.**
+**[FIXED — 2026-12-27]** **S1**
 Candidates are ranked by height, so noise on the shoulder of a strong peak outranks a
 separate weaker peak. *Fix:* rank by prominence.
 
