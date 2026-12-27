@@ -1233,3 +1233,16 @@ def test_from_dict_builds_stack_layers_from_plain_dicts():
     assert geom.d_hbn_top == 12.0
     assert geom.d_hbn_bottom == 18.0
     assert geom.eps_hbn == 3.0
+
+
+@pytest.mark.parametrize("index", [1.9, -2.5, 2.0, np.float64(1.0), "1"])
+def test_a_position_that_is_not_an_integer_is_refused(scan, index):
+    # Truncating 1.9 to 1 answers a question nobody asked, and a float here is
+    # usually a coordinate handed to the wrong accessor.
+    with pytest.raises(TypeError, match="must be an integer"):
+        scan.get_spectrum_by_index(index)
+
+
+def test_numpy_integers_are_positions(scan):
+    assert np.array_equal(scan.get_spectrum_by_index(np.int64(1))[1],
+                          scan.get_spectrum_by_index(1)[1])

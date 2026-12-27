@@ -51,6 +51,7 @@ from __future__ import annotations
 import functools as _functools
 import importlib.resources as _resources
 import inspect
+import operator
 import io
 import numbers as _numbers
 import re
@@ -3480,10 +3481,12 @@ class _Sweep:
         )
 
     def _positional_index(self, index, axis: str, length: int) -> int:
+        # operator.index rather than int(): int() truncates, so 1.9 would name a
+        # point nobody asked for.  NumPy integers pass, floats of any value do not.
         """Validate an integer position, accepting Python-style negatives."""
         try:
-            index = int(index)
-        except (TypeError, ValueError):
+            index = operator.index(index)
+        except TypeError:
             raise TypeError(
                 f"A {axis!r} index must be an integer, got {index!r}. To look up "
                 f"by value instead, use the *_at accessor."

@@ -1487,7 +1487,8 @@ points, on a meaningless wavelength axis, and the converter archives them.
 *Fix:* refuse when the last two column groups are blank **and** the decoded axis is not
 positive and increasing. Of the 13 committed spectral-layout files that hits these two.
 
-**A34. A fractional index is truncated.** — *open* **S3** **[verified by running]**
+**A34. A fractional index is truncated.**
+**[FIXED — 2026-12-27]** **S3** **[verified by running]**
 `_positional_index` calls `int(index)`, so `get_spectrum_by_index(-2.5)` returns a
 spectrum. `0012` already refuses this for `plot_spectrum`. *Fix:* `operator.index`.
 
