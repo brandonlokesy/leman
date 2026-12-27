@@ -21,9 +21,9 @@ import numpy as np
 import pytest
 
 from leman import plotting
-from leman.loaders import ACSpectralSweep
+from leman.loaders import ACSpectralSweep, DeviceGeometry, StackLayer
 
-from test_loaders import PARAMS, make_spectral_csv
+from test_loaders import GATES, PARAMS, make_spectral_csv
 from test_loaders_nesting import (
     FAST_VALUES, N_FAST, N_SLOW, RASTER, SLOW_VALUES,
 )
@@ -363,6 +363,32 @@ def test_the_legend_names_the_axis_that_was_searched(flat):
     """Addressed in V_A, so labelling it with piezo_y would misreport it."""
     _, _, line, _ = plotting.plot_spectrum(flat, value=1.0, axis="V_A")
     assert line.get_label().startswith("V_A = 1")
+
+
+def test_the_legend_of_a_power_sweep_is_the_power(tmp_path):
+    # Dual-gated with a geometry, so a field exists.  It does not vary here, and
+    # named instead it gives every line of the sweep the same text.
+    params = dict(PARAMS)
+    params["V_A"] = params["V_B"] = np.full(len(PARAMS["V_A"]), 2.0)
+    path = tmp_path / "power.csv"
+    make_spectral_csv(path, params=params)
+    scan = ACSpectralSweep(
+        str(path), spectra_type="PL", sweep="power", gates=GATES,
+        geometry=DeviceGeometry([StackLayer("WSe2")], d_hbn_top=50.0, d_hbn_bottom=50.0))
+
+    labels = [plotting.plot_spectrum(scan, index=i).line.get_label()
+              for i in range(scan.n_sweeps)]
+    assert labels == [f"Power (µW) = {p:.4g}" for p in scan.power]
+
+
+def test_the_legend_of_a_field_sweep_is_the_field(tmp_path):
+    path = tmp_path / "field.csv"
+    make_spectral_csv(path)
+    scan = ACSpectralSweep(
+        str(path), spectra_type="PL", sweep="electric_field", gates=GATES,
+        geometry=DeviceGeometry([StackLayer("WSe2")], d_hbn_top=50.0, d_hbn_bottom=50.0))
+    label = plotting.plot_spectrum(scan, index=1).line.get_label()
+    assert label == f"$E_F$ (mV/nm) = {scan.ef[1]:.4g}"
 
 
 def test_the_legend_names_both_nest_coordinates(nested):

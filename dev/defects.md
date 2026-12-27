@@ -1550,7 +1550,8 @@ reports a gap inside a sequence and says nothing when `iter_0` itself is missing
 shifts every frame by one. Extends **A18**. *Fix:* refuse a wrong length; warn for an image
 folder that does not start at 0.
 
-**A44. Labels that name a unit or a coordinate the data does not have.** — *open* **S4**
+**A44. Labels that name a unit or a coordinate the data does not have.**
+**[FIXED — 2026-12-27]** **S4**
 `plot_current` always writes nA and µW, whatever `curated_units=` declared. The
 `plot_spectrum` legend reads `E_F = …` on any dual-gated scan with a geometry, so the
 lines of a power sweep all carry the same text. *Fix:* read `curated_parameters`; label

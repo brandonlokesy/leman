@@ -451,7 +451,7 @@ def _signal_label(obj, normalized: bool = False, source: str = None) -> str:
     name, unit = _signal_name_unit(obj, source)
     if normalized and unit:
         unit = "norm."
-    return f"{name} ({unit})" if unit else name
+    return _with_unit(name, unit)
 
 
 def _refuse_rescaled_clim(clim, rescale_img: bool, what: str) -> None:
@@ -609,7 +609,7 @@ def _resolve_sweep_block(scan, *, fast=None, index_fast=None,
         # as the axis= of the loader accessors the resolver is shared with.
         values, label, unit = scan._lookup_axis(axis, param=axis_param)
         coord       = np.asarray(values, dtype=float)
-        coord_label = f"{label} ({unit})" if unit else label
+        coord_label = _with_unit(label, unit)
 
     return data, coord, coord_label
 
@@ -852,6 +852,11 @@ def plot_pl_map_Vab_scan(*args, **kwargs) -> tuple:
 # Spectrum plots
 # ---------------------------------------------------------------------------
 
+def _with_unit(name: str, unit: str) -> str:
+    """``"Power (µW)"``, or the bare name when no unit is known."""
+    return f"{name} ({unit})" if unit else name
+
+
 def _coordinate_text(label: str, value: float, unit: str) -> str:
     """
     ``"Top gate (V) = 1.5"`` — one coordinate named, with its unit when known.
@@ -859,8 +864,7 @@ def _coordinate_text(label: str, value: float, unit: str) -> str:
     The same composition ``sweep_axis_label`` uses, so every legend this module
     writes reads the same whichever axis the point was addressed on.
     """
-    named = f"{label} ({unit})" if unit else label
-    return f"{named} = {float(value):.4g}"
+    return f"{_with_unit(label, unit)} = {float(value):.4g}"
 
 
 # The coordinate each position keyword pairs with, for messages that offer the
@@ -1002,13 +1006,8 @@ def _sweep_point_label(scan, idx: int, axis: str) -> str:
         values, lbl, unit = scan._lookup_axis(axis)
         return _coordinate_text(lbl, values[idx], unit)
 
-    # Fall back to whatever the scan says it swept rather than to a gate
-    # voltage: a gate role needs a declared wiring, and the sweep axis is
-    # already the scan's own answer to "what varied", labelled and in its own
-    # units.  A field needs a geometry and two declared gates, so check the
-    # device first — reading scan.ef without them raises.
-    if scan.is_dual_gated and scan.ef is not None:
-        return f"$E_F$ = {scan.ef[idx]:.1f} mV/nm"
+    # The scan's own answer to "what varied", and never a field worked out beside it:
+    # on a power sweep of a dual-gated device that is one number for every line.
     return _coordinate_text(scan.sweep_label, scan.sweep_axis[idx],
                             scan.sweep_unit)
 
@@ -1420,7 +1419,8 @@ def plot_current(
     -------
     CurrentPlot
         Named 4-tuple of the figure, current axes, power axes and current
-        traces.
+        traces.  The axes are labelled in the units the scan declares for those
+        rows.
 
     Raises
     ------
@@ -1444,11 +1444,14 @@ def plot_current(
     else:
         x, xlabel = scan.sweep_axis, scan.sweep_axis_label
 
+    # attr -> unit.  Read off the scan, because curated_units= can redeclare it.
+    units = {attr: unit for attr, (_, _, unit) in scan.curated_parameters.items()}
+
     # A declared electrode need not have a recorded current: it may be grounded
     # with no row, or driven by something that is not a source-meter channel.  The
     # scan already encodes those rules, so ask it and skip what it refuses rather
     # than restating the conditions here.
-    lines = []
+    lines, drawn = [], []
     for attr, label in (("i_top",     r"$I_\mathrm{top}$"),
                         ("i_bot",     r"$I_\mathrm{bot}$"),
                         ("i_channel", r"$I_\mathrm{ch}$")):
@@ -1458,6 +1461,7 @@ def plot_current(
             continue
         line, = ax_left.plot(x, current, label=label)
         lines.append(line)
+        drawn.append(units[attr])
 
     if not lines:
         raise ValueError(
@@ -1471,13 +1475,18 @@ def plot_current(
 
     ax_left.axhline(0, color="k", linewidth=0.6, linestyle="--", alpha=0.4)
     ax_left.set_xlabel(xlabel)
-    ax_left.set_ylabel("Current (nA)")
+    # One axis, so one unit when the electrodes agree.  When they were declared in
+    # different ones the numbers share no scale, and each trace says its own.
+    if len(set(drawn)) > 1:
+        for line, unit in zip(lines, drawn):
+            line.set_label(_with_unit(line.get_label(), unit))
+    ax_left.set_ylabel(_with_unit("Current", drawn[0] if len(set(drawn)) == 1 else ""))
 
     ax_right = ax_left.twinx()
     ax_right.spines["right"].set_visible(True)
     l_power, = ax_right.plot(x, scan.power, color=color_power, linestyle="--",
                              label="Power")
-    ax_right.set_ylabel("Power (µW)")
+    ax_right.set_ylabel(_with_unit("Power", units["power"]))
 
     ax_left.legend(handles=lines + [l_power], loc="best", frameon=False)
     fig.tight_layout()

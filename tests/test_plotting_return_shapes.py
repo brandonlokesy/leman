@@ -198,3 +198,40 @@ def test_the_shape_does_not_change_with_the_optional_members(scan):
     without_twin = plotting.plot_spectral_series(scan, twin_axis=False)
     assert len(with_twin) == len(without_twin) == 5
     assert type(with_twin) is type(without_twin) is plotting.SpectralSeriesPlot
+
+
+# ---------------------------------------------------------------------------
+# plot_current's units are the scan's
+# ---------------------------------------------------------------------------
+
+def test_current_and_power_are_labelled_in_nA_and_uW_by_default(gated_scan):
+    res = plotting.plot_current(gated_scan)
+    assert res.ax_left.get_ylabel()  == "Current (nA)"
+    assert res.ax_right.get_ylabel() == "Power (µW)"
+
+
+def test_redeclared_units_reach_the_axes(tmp_path):
+    # The numbers follow the declared scale, so "nA" beside them would be out by the
+    # ratio of the two.
+    path = tmp_path / "gated.csv"
+    make_spectral_csv(path)
+    scan = ACSpectralSweep(
+        str(path), spectra_type="PL", gates=GATES,
+        curated_scales={"i_top": 1e12, "i_bot": 1e12, "power": 1e3},
+        curated_units ={"i_top": "pA", "i_bot": "pA", "power": "mW"})
+    res = plotting.plot_current(scan)
+    assert res.ax_left.get_ylabel()  == "Current (pA)"
+    assert res.ax_right.get_ylabel() == "Power (mW)"
+    assert np.allclose(res.lines[0].get_ydata(), scan.i_top)
+
+
+def test_currents_in_different_units_each_name_their_own(tmp_path):
+    path = tmp_path / "gated.csv"
+    make_spectral_csv(path)
+    scan = ACSpectralSweep(str(path), spectra_type="PL", gates=GATES,
+                           curated_scales={"i_top": 1e12}, curated_units={"i_top": "pA"})
+    res = plotting.plot_current(scan)
+    assert res.ax_left.get_ylabel() == "Current"
+    assert [line.get_label().rsplit(" ", 1)[1] for line in res.lines] == ["(pA)", "(nA)"]
+    assert [t.get_text() for t in res.ax_left.get_legend().get_texts()][:2] == [
+        line.get_label() for line in res.lines]
