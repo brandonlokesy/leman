@@ -543,6 +543,30 @@ def fit_voigt(
                              peak_names=_VOIGT_PARAM_NAMES)
 
 
+# The line shapes a sweep can be tracked with: the fitter, and the integral of the
+# same shape, kept together so an area is never worked out for a peak that was not
+# the one fitted.
+_SWEEP_MODELS = {
+    "lorentzian": (fit_lorentzian, lorentzian_area),
+    "gaussian":   (fit_gaussian,   gaussian_area),
+}
+
+
+def _sweep_model(model, *, what: str) -> tuple:
+    """
+    ``(fitter, area function)`` for a *model* name, refusing any other.
+
+    *what* names the caller in the message.
+    """
+    try:
+        return _SWEEP_MODELS[model]
+    except (KeyError, TypeError):
+        raise ValueError(
+            f"{what}: model={model!r} is not recognised. "
+            f"Choose from {tuple(_SWEEP_MODELS)}."
+        ) from None
+
+
 def fit_multi_lorentzian(
     x           : np.ndarray,
     y           : np.ndarray,
@@ -1260,8 +1284,8 @@ def fit_scan_peak(
     Raises
     ------
     ValueError
-        If *x_axis* is not ``"energy"`` or ``"wavelength"``; if *x_range* selects
-        no point of that axis, the message giving the axis's span; or if it
+        If *x_axis* is not ``"energy"`` or ``"wavelength"``; if *model* is not one
+        of the names above; if *x_range* selects no point of that axis, the message giving the axis's span; or if it
         selects fewer points than the model has free parameters.
 
     Warns
@@ -1303,7 +1327,7 @@ def _fit_scan_peak(
     # layer; the two accessors are reachable without that.
     spectra = (scan.best_energy_spectra if x_axis == "energy"
                else scan.best_spectra)
-    fit_fn  = fit_lorentzian if model == "lorentzian" else fit_gaussian
+    fit_fn, _ = _sweep_model(model, what="fit_scan_peak()")
 
     key, base_names, _ = _resolve_baseline(baseline)
     label      = _model_label(model, key)
@@ -2118,8 +2142,8 @@ def extract_dipole_length(
     ------
     ValueError
         If ``scan.ef`` is ``None``, fewer than 2 usable sweep points remain,
-        *method* is not recognised, or *x_range* selects no point of the energy
-        axis.
+        *method* or *model* is not recognised, or *x_range* selects no point of
+        the energy axis.
 
     Warns
     -----
@@ -2287,8 +2311,9 @@ def track_peak_energies(
     Raises
     ------
     ValueError
-        If *method* is not recognised, the scan lacks the required
-        attributes, or *x_range* selects no pixel.
+        If *method* is not recognised, *model* is not recognised with
+        ``method="fit"``, the scan lacks the required attributes, or *x_range*
+        selects no pixel.
     """
     _METHODS = ("argmax", "fit")
     if method not in _METHODS:
@@ -2320,7 +2345,7 @@ def track_peak_energies(
         method_label    = _model_label(
             model, _resolve_baseline(baseline)[0],
         )
-        area_fn = gaussian_area if model == "gaussian" else lorentzian_area
+        _, area_fn = _sweep_model(model, what="track_peak_energies()")
         peak_areas = np.array([
             area_fn(r.params["amplitude"], r.params["fwhm"])
             if "fwhm" in r.params else np.nan

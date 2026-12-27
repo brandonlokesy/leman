@@ -185,6 +185,25 @@ def test_the_minimum_follows_the_model_not_the_axis(scan):
     assert results[0].x_fit.size == 3
 
 
+@pytest.mark.parametrize("model", ["voigt", "Lorentzian", "lorentz", None, ["gaussian"]])
+def test_a_line_shape_it_does_not_know_is_refused(scan, model):
+    # A Gaussian fitted in its place returns a width and an area that look right.
+    with pytest.raises(ValueError, match="model=.*lorentzian.*gaussian"):
+        fitting.fit_scan_peak(scan, x_range=WINDOW_EV, model=model)
+    with pytest.raises(ValueError, match="model=.*lorentzian.*gaussian"):
+        fitting.track_peak_energies(scan, method="fit", x_range=WINDOW_EV, model=model)
+
+
+@pytest.mark.parametrize("model, area", [("lorentzian", fitting.lorentzian_area),
+                                         ("gaussian",   fitting.gaussian_area)])
+def test_each_line_shape_gets_its_own_area(scan, model, area):
+    fits  = fitting.fit_scan_peak(scan, x_range=WINDOW_EV, model=model)
+    track = fitting.track_peak_energies(scan, method="fit", x_range=WINDOW_EV, model=model)
+    assert track.method == f"{model}+constant"
+    assert track.peak_areas == pytest.approx(
+        [area(f.params["amplitude"], f.params["fwhm"]) for f in fits])
+
+
 def test_a_bound_beyond_the_axis_warns_and_still_fits(scan):
     with pytest.warns(UserWarning, match=r"fit_scan_peak\(\): lower bound"):
         results = fitting.fit_scan_peak(scan, x_range=(1.0, 1.56))

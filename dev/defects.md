@@ -1578,7 +1578,8 @@ over the outward half. Loading warns; the map does not. *Fix for now:* refuse, a
 short on each side. A position read off that plot disagrees with `nearest_index` over 39%
 of the area of the committed map. *Fix:* a `RamanMap.extent` with half-step edges.
 
-**A47. An unknown `model=` fits a Gaussian.** — *open* **S1** **[verified by running]**
+**A47. An unknown `model=` fits a Gaussian.**
+**[FIXED — 2026-12-27]** **S1** **[verified by running]**
 `fit_scan_peak` and `track_peak_energies` compare against `"lorentzian"` and treat anything
 else, `"Lorentzian"` included, as a Gaussian. *Fix:* one checked name table for both.
 
