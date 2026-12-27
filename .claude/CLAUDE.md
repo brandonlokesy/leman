@@ -377,9 +377,9 @@ on whether bwarea semantics are wanted at all (**A4**).
 
 **Open:**
 
-- **The numbered audit findings A32–A68 and C12.** Read the entry before touching a
-  function it names; several describe a value that looks right and is not. A55–A63 and
-  **A22** wait for a decision, so don't fix those in passing.
+- **The numbered audit findings A54–A68 and C12.** Read the entry before touching a
+  function it names; several describe a value that looks right and is not. **A22** and
+  A54–A63 wait for a decision, so don't fix those in passing.
 - **The TRPL lifetime fit has no offset term and no agreed `alpha`.** The model is lined
   up with the instrument response (**A24**), but a flat background still goes into the
   longest lifetimes, and the default `t_range` and `tau_range` contradict each other

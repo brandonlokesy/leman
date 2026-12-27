@@ -46,8 +46,9 @@ with E14; **A10 and A7 fixed 2026-08-07**; **A9 and B1 both fixed 2026-08-10**, 
 closes the `ACImgSweep` pass; **A19–A21 fixed 2026-08-17/18** on
 `fix/nest-level-separation`; **A23 fixed 2026-08-18**; **A25 and A29 fixed
 2026-08-25**, the two Raman-loader entries, taken as two changes.
-**A26** was fixed in `dba1491`. **A18**, **A22**, **A24**, **A27**, **A28** and **A31**
-are open, joined by **A32–A68** from the 2026-12-27 audit.)*
+**A26** was fixed in `dba1491`. **A18**, **A24**, **A27** and **A32–A53** were **fixed
+2026-12-27/28** on `fix/claude-oneshots`. **A22**, **A28**, **A31** and **A54–A68** are
+open.)*
 
 **A1. `processing.remove_cosmic_rays` cannot be called at all.** **[FIXED — 2026-07-28, e77fabf]**
 `remove_cosmic_rays`'s replacement loop referenced `cosmic_mask`, which was never defined — the
@@ -2988,6 +2989,11 @@ degenerate with an offset, and one tiny coefficient at a very long lifetime can 
 dominate the amplitude-weighted average. One of the two defaults should move; which one
 depends on the decay being measured, so it is a physics call.
 
+Two more calls of the same kind became visible once **A24** was fixed. The model has no
+offset term, so a flat background can only be described by the longest lifetimes; and
+`alpha` has no agreed value, although it decides how many lifetimes survive. A synthetic
+decay with a rise in it still comes back 14–51% too long.
+
 **E24. `as_image_grid` loads every frame at once.**
 It stacks the whole sequence: for `examples/data/position-xy-scan` that is 58 frames of
 512x512, roughly 120 MB, duplicated again by `np.stack` and again by
@@ -3104,8 +3110,8 @@ themselves. The standing one-line **don't** for each lives in `.claude/CLAUDE.md
 
 ## Suggested order
 
-1. **A18** — the live bug left in section A once the Raman and TRPL entries are set
-   aside. It is cheaper than this list has assumed: the frame-window work removed
+1. **A18** (**fixed 2026-12-27**) — the live bug left in section A once the Raman and
+   TRPL entries are set aside. It is cheaper than this list has assumed: the frame-window work removed
    `_resolve_var`'s truncation, so the frames being drawn are known where they are
    needed. (This item used to read **A5**, "the last live bug in section A", to be
    taken with **E11**; A5 was fixed on 2026-08-07 and `tests/test_diffusion.py` exists
@@ -3155,7 +3161,9 @@ deprecation cost — which is the argument for taking them now rather than later
 1. **A24** first, and ahead of everything else on this list. It is the only entry here
    that makes numbers wrong rather than raising, `examples/example-trpl.ipynb`'s committed
    outputs already carry them, and it needs the first test to reach `fit_sparse_lifetime`
-   at all. The docstring's contrary claim is corrected in the same change.
+   at all. The docstring's contrary claim is corrected in the same change. **Fixed
+   2026-12-27**; the notebook's outputs have not been re-run and still carry the old
+   numbers.
 2. **A25** — same class as A24 (wrong data, no error raised) and much cheaper:
    `np.full(..., np.nan)` plus a check that every grid cell was written. **Fixed
    2026-08-25**, and the check went in as a per-cell row count rather than a
@@ -3208,9 +3216,9 @@ work and should ride along with E3/E11. **E10** is questions only Brandon can an
 nothing above depends on them, but every task touching data paths or notebooks does.
 
 **Opened 2026-12-27 by the full audit:** **A32–A68** and **C12**. Taken in the order they
-are numbered: **A32–A54** need no decision (**A54** needs a confirmation), and **A24** and
-**D3** go with them. **A22** and **A55–A63** each wait for one. **A64–A68** and **C12** are
-edge cases and text, to be taken by whatever next edits their function.
+are numbered: **A32–A53**, and with them **A18**, **A24**, **A27** and **D3**, are fixed.
+**A54** waits for a confirmation, **A22** and **A55–A63** for a decision each. **A64–A68**
+and **C12** are edge cases and text, to be taken by whatever next edits their function.
 
 ## Possible future work
 
