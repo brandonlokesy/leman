@@ -49,6 +49,13 @@ class FitResult:
         Name of the model function used.
     converged : bool
         Whether ``curve_fit`` converged.
+    baseline : str or None
+        The baseline fitted under the peaks: ``"constant"``, ``"linear"`` or
+        ``"none"``. ``None`` where the result did not come from a fit.
+    bounds : tuple or None
+        ``(lower, upper)`` limits the parameters were held to, each one value per
+        entry of *params* and in the same order. ``None`` where the result did not
+        come from a fit.
     """
     params    : dict
     errors    : dict
@@ -57,7 +64,9 @@ class FitResult:
     residuals : np.ndarray
     r_squared : float
     model     : str
-    converged : bool = True
+    converged : bool  = True
+    baseline  : str   = None
+    bounds    : tuple = None
 
     def __repr__(self) -> str:
         lines = [f"FitResult [{self.model}]  R²={self.r_squared:.4f}"]
@@ -341,8 +350,15 @@ def _make_result(
     x           : np.ndarray,
     y           : np.ndarray,
     converged   : bool,
+    baseline    : str,
+    bounds      : tuple,
 ) -> FitResult:
-    """Build a FitResult from curve_fit outputs."""
+    """
+    Build a FitResult from curve_fit outputs.
+
+    *baseline* is the resolved key and *bounds* the pair ``curve_fit`` was given,
+    either side of which may be a scalar standing for every parameter.
+    """
     perr  = np.sqrt(np.diag(pcov)) if pcov is not None else np.full(len(popt), np.nan)
     y_fit = model_fn(x, *popt)
     return FitResult(
@@ -354,6 +370,10 @@ def _make_result(
         r_squared = _r_squared(y, y_fit),
         model     = model_name,
         converged = converged,
+        baseline  = baseline,
+        bounds    = tuple(np.broadcast_to(np.asarray(side, dtype=float),
+                                          (len(popt),)).copy()
+                          for side in bounds),
     )
 
 
@@ -399,7 +419,7 @@ def _fit_single_peak(
         warnings.warn(f"{label} fit did not converge.")
 
     return _make_result(label, model_fn, param_names,
-                        popt, pcov, x, y, converged)
+                        popt, pcov, x, y, converged, key, bounds)
 
 
 # ---------------------------------------------------------------------------
@@ -662,7 +682,7 @@ def fit_multi_lorentzian(
         warnings.warn(f"{label} fit did not converge.")
 
     return _make_result(label, model_fn, param_names,
-                        popt, pcov, x, y, converged)
+                        popt, pcov, x, y, converged, key, bounds)
 
 
 def fit_multi_voigt(
@@ -780,7 +800,7 @@ def fit_multi_voigt(
         warnings.warn(f"{label} fit did not converge.")
 
     return _make_result(label, model_fn, param_names,
-                        popt, pcov, x, y, converged)
+                        popt, pcov, x, y, converged, key, bounds)
 
 
 def locate_residual_peak(result: FitResult, search_range: tuple) -> tuple:
@@ -858,6 +878,10 @@ def find_extra_peaks(
     it covers a fit missing one more feature or several without knowing the
     count ahead of time.
 
+    Every refit keeps *base_result*'s baseline and the limits its parameters were
+    held to, so a peak confined to a window around a known position stays in it. An
+    added peak may sit anywhere in the data's range.
+
     Parameters
     ----------
     x, y : array-like
@@ -923,7 +947,16 @@ def find_extra_peaks(
                result.params[f"fwhm_g_{i}"], result.params[f"fwhm_l_{i}"])
               for i in range(n)]
         p0.append((peak_h, peak_x, span / 20, span / 20))
-        result = fit_multi_voigt(x, y, p0=p0)
+
+        # The previous limits with the new peak's inserted after the other peaks and
+        # ahead of the baseline, which is the order the parameters are in.
+        bounds = None
+        if result.bounds is not None:
+            new    = ((0.0, x.min(), 0.0, 0.0), (np.inf, x.max(), span, span))
+            bounds = tuple(np.insert(side, 4 * n, extra).tolist()
+                           for side, extra in zip(result.bounds, new))
+        result = fit_multi_voigt(x, y, p0=p0, bounds=bounds,
+                                 baseline=result.baseline or "constant")
 
     return result
 

@@ -1583,10 +1583,13 @@ of the area of the committed map. *Fix:* a `RamanMap.extent` with half-step edge
 `fit_scan_peak` and `track_peak_energies` compare against `"lorentzian"` and treat anything
 else, `"Lorentzian"` included, as a Gaussian. *Fix:* one checked name table for both.
 
-**A48. `find_extra_peaks` refits without the caller's bounds and baseline.** — *open*
-**S1** **[verified by running]** The refit starts from the previous result's parameters and
+**A48. `find_extra_peaks` refits without the caller's bounds and baseline.**
+**[FIXED — 2026-12-27]** **S1** **[verified by running]** The refit starts from the previous result's parameters and
 drops everything else about the fit, so the WSe₂ X0 moves from 1.730 to 1.541 eV when a
 further peak is looked for. *Fix:* carry both on `FitResult` and reuse them.
+On the position scan the notebook uses, X0 at (0, 0) now reads 1.701 eV instead of 1.541.
+XT sits exactly on its lower limit, 1.650 eV, at two of the four positions, so the limit and
+not the data sets it there; nothing reports that (**A59**).
 
 **A49. Automatic seeding places several peaks on the tallest one.** — *open* **S1**
 Candidates are ranked by height, so noise on the shoulder of a strong peak outranks a
