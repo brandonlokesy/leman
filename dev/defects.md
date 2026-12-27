@@ -1612,7 +1612,8 @@ against the index. *Fixed* for every straight-line fit, the dipole ones included
 range rather than outright: a range that stays on one line of the nest is still fitted,
 since `index_ranges=[(0, 9)]` on a scan loaded with `sweep="power"` was right before.
 
-**A52. `normalise_area(x=…)` raises.** — *open* **S2** **[verified by running]** It calls
+**A52. `normalise_area(x=…)` raises.**
+**[FIXED — 2026-12-27]** **S2** **[verified by running]** It calls
 `np.trapz`, removed from NumPy. *Fix:* `scipy.integrate.trapezoid`, with the sign corrected
 for a descending axis.
 

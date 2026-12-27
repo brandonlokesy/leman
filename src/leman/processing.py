@@ -11,6 +11,7 @@ from __future__ import annotations
 import warnings
 
 import numpy as np
+from scipy.integrate import trapezoid
 from scipy.ndimage import median_filter
 from scipy.signal import savgol_filter
 import matplotlib.patches as patches
@@ -87,17 +88,26 @@ def normalise_area(
     ----------
     spectra : np.ndarray, shape (n_pixels, n_sweeps) or (n_pixels,)
     x : np.ndarray, shape (n_pixels,), optional
-        x-axis values. Used for trapezoidal integration if provided;
-        otherwise a rectangular sum is used.
+        x-axis values, ascending or descending. Used for trapezoidal integration
+        if provided; otherwise a rectangular sum is used.
     axis : int
         Pixel axis.
 
     Returns
     -------
     np.ndarray
+        Each spectrum over its own area, so the result integrates to 1. A spectrum
+        whose area is zero is returned as it came, and one holding a ``NaN`` comes
+        back all ``NaN``: its area is not known.
     """
     spectra = np.asarray(spectra, float)
-    area    = np.trapz(spectra, x=x, axis=axis) if x is not None else spectra.sum(axis=axis)
+    if x is None:
+        area = spectra.sum(axis=axis)
+    else:
+        # Along a descending axis every step is negative and so is the integral of a
+        # positive spectrum; dividing by that would turn the spectrum upside down.
+        x    = np.asarray(x, float)
+        area = trapezoid(spectra, x=x, axis=axis) * np.sign(x[-1] - x[0])
     area    = np.where(area == 0, 1.0, area)
     return spectra / np.expand_dims(area, axis)
 
