@@ -46,7 +46,7 @@ with E14; **A10 and A7 fixed 2026-08-07**; **A9 and B1 both fixed 2026-08-10**, 
 closes the `ACImgSweep` pass; **A19–A21 fixed 2026-08-17/18** on
 `fix/nest-level-separation`; **A23 fixed 2026-08-18**; **A25 and A29 fixed
 2026-08-25**, the two Raman-loader entries, taken as two changes.
-**A26** was fixed in `dba1491`. **A18**, **A24**, **A27**, **A32–A54** and **A70–A74** were **fixed
+**A26** was fixed in `dba1491`. **A18**, **A24**, **A27**, **A32–A54**, **A70–A74** and **A77** were **fixed
 2026-12-27/28** on `fix/claude-oneshots`. **A22**, **A28**, **A31**, **A55–A69**, **A75** and
 **A76** are open.)*
 
@@ -1817,6 +1817,12 @@ recognise:
 
 Whether the group measures such sweeps is not settled. If
 it does, the rule needs the scatter of the readings at one setting, not only their steps.
+
+**A77. Two error bars decide a whole line.** **[FIXED — 2026-12-28]** **S1, rare**
+**[verified by running]** Since **A54** a point without an error bar is left out when two
+others have one, and a line passes through any two points: with 2 of 21 the slope came out as
+−4.0e-4 where it is +4.0e-4, with R² = 1.000. *Fixed:* it takes three, and the points left out
+are named in a warning (`dev/decisions/0054`).
 
 **A76. Whether a contrast should take a background, and what to do near the dark level.** —
 *open, waiting on a decision* **S1 at low signal.** **[verified by running]** Brandon,

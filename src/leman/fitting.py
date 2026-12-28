@@ -1843,8 +1843,8 @@ class DipoleResult:
         Lineshape model used to extract peak centers (e.g. ``"lorentzian"``).
     converged_mask : np.ndarray of bool
         The sweep points behind the line: inside the field range, with a
-        lineshape fit that converged.  Where two or more of those have an error
-        bar, the ones without are left out.
+        lineshape fit that converged.  Where three or more of those have an
+        error bar, the ones without are left out.
     method : str
         Linear-fit method used: ``"wls"`` or ``"bootstrap"``.
     n_bootstrap : int or None
@@ -2127,7 +2127,9 @@ def extract_dipole_length(
     -----
     UserWarning
         When a bound of *x_range* lies beyond the end of the energy axis, so the
-        window fitted is narrower than the one asked for.
+        window fitted is narrower than the one asked for.  And when the line was not
+        fitted to every sweep point of the field range, naming the points; see
+        :func:`extract_dipole_lengths`.
 
     Examples
     --------
@@ -2178,6 +2180,7 @@ def extract_dipole_length(
     result = extract_dipole_lengths(
         track, ef_ranges=ef_ranges, index_ranges=index_ranges,
         fit_method=method, n_bootstrap=n_bootstrap, rng=rng,
+        _stacklevel=4,
     )
     return result.segments[0]
 
@@ -2602,6 +2605,43 @@ class _LinearSegment:
     reduced_chi2  : float = np.nan
 
 
+def _describe_points(points: np.ndarray, values: np.ndarray, unit: str) -> str:
+    """The marked sweep points as text, neighbours joined: ``3 (-35 mV/nm), 7 to 9 (…)``."""
+    index = np.flatnonzero(points)
+    # Cut wherever the next index is not the neighbour: one array per run.
+    runs  = np.split(index, np.flatnonzero(np.diff(index) > 1) + 1)
+    unit  = f" {unit}" if unit else ""
+    return ", ".join(
+        f"{run[0]} ({values[run[0]]:.4g}{unit})" if run.size == 1 else
+        f"{run[0]} to {run[-1]} ({values[run[0]]:.4g} to {values[run[-1]]:.4g}{unit})"
+        for run in runs
+    )
+
+
+def _warn_left_out(fits: list, track, *, stacklevel: int) -> None:
+    """
+    Name the sweep points of each range that its line was not fitted to, and why.
+
+    A range too short of points for a line has been warned about already.
+    """
+    located = np.isfinite(track.peak_energies) & np.isfinite(track.sweep_values)
+    for i, fit in enumerate(fits):
+        left_out = fit.mask & ~fit.used
+        if not left_out.any() or fit.used.sum() < 2:
+            continue
+        reasons = " ".join(
+            f"{why}: {_describe_points(points, track.sweep_values, track.sweep_unit)}."
+            for why, points in (("No peak energy", left_out & ~located),
+                                ("No error bar", left_out & located))
+            if points.any()
+        )
+        warnings.warn(
+            f"{int(left_out.sum())} of the {int(fit.mask.sum())} sweep points in range "
+            f"{i} were left out of the line fit. {reasons} Points are counted from 0.",
+            UserWarning, stacklevel=stacklevel,
+        )
+
+
 def _extract_linear_fits(
     x_values     : np.ndarray,
     y_values     : np.ndarray,
@@ -2687,9 +2727,10 @@ def _extract_linear_fits(
         finite = np.isfinite(x_fit) & np.isfinite(y_fit)
 
         # Points without an error bar would carry no weight and still count as
-        # measurements, so they are left out where at least two others have one.
+        # measurements, so they are left out where at least three others have one.
+        # A line passes through any two points, so two would hide a wrong slope.
         weighted = finite & _has_sigma(sig_fit)
-        fitted   = weighted if weighted.sum() >= 2 else finite
+        fitted   = weighted if weighted.sum() >= 3 else finite
 
         # `fitted` runs over the points of the range; `used` over the whole sweep.
         used       = np.zeros_like(mask)
@@ -2803,6 +2844,8 @@ def extract_dipole_lengths(
     fit_method   : str   = "wls",
     n_bootstrap  : int   = 2000,
     rng          : np.random.Generator = None,
+    *,
+    _stacklevel  : int   = 3,
 ) -> MultiDipoleResult:
     """
     Extract dipole lengths from multiple linear regimes in a field sweep.
@@ -2853,6 +2896,13 @@ def extract_dipole_lengths(
         points or, on a nest, does not stay on one line of it, or
         *fit_method* is not recognised.
 
+    Warns
+    -----
+    UserWarning
+        When a line was not fitted to every sweep point of its range, naming the
+        points.  A point is left out when no peak energy was found for it, or when
+        it has no error bar and three or more of the others do.
+
     Examples
     --------
     >>> track = track_peak_energies(scan, x_range=(1.43, 1.57))
@@ -2900,6 +2950,7 @@ def extract_dipole_lengths(
         param_name="ef_ranges",
         nesting=track.nesting,
     )
+    _warn_left_out(fits, track, stacklevel=_stacklevel)
 
     # --- Convert raw slopes to dipole lengths ---
     segments = []
@@ -3232,7 +3283,9 @@ class EnergyShiftSegment:
     r_squared     : float
         R² of the linear fit.
     mask          : np.ndarray of bool
-        Boolean mask selecting the sweep points in this range.
+        Boolean mask selecting the sweep points in this range.  Points the line was
+        not fitted to are included; the warning :func:`extract_energy_shift` gives
+        names them.
     reduced_chi2  : float
         Scatter of the points about the line against their own error bars; see
         :class:`DipoleResult`.
@@ -3345,6 +3398,12 @@ def extract_energy_shift(
         If both or neither range arguments are given, if a range selects fewer than
         2 points, or if the scan is a nest and a range does not stay on one line of
         it.
+
+    Warns
+    -----
+    UserWarning
+        When a line was not fitted to every sweep point of its range, naming the
+        points; see :func:`extract_dipole_lengths`.
     """
     if isinstance(source, PeakTrack):
         track = source
@@ -3367,6 +3426,7 @@ def extract_energy_shift(
         param_name="coord_ranges",
         nesting=track.nesting,
     )
+    _warn_left_out(fits, track, stacklevel=3)
 
     segments = [
         EnergyShiftSegment(

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Accepted |
+| **Status** | Accepted · point 4 amended by 0054 |
 | **Date** | 2026-12-28 |
 | **Audit** | A54 |
 
