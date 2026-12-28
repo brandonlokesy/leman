@@ -1083,16 +1083,16 @@ def test_the_points_of_a_later_range_are_marked_where_they_are():
 
 
 def test_the_points_left_out_of_a_line_are_named():
-    sigma         = np.full(_EF.size, _SIGMA)
-    sigma[7:10]   = np.inf
-    track         = _line_track(_SIGMA, sigma)
+    sigma = np.full(_EF.size, _SIGMA)
+    sigma[[6, 7, 8, 10, 13]] = np.inf                     # 13 is outside the range
+    track = _line_track(_SIGMA, sigma)
     track.peak_energies[4] = np.nan
-    expected = (r"4 of the 16 sweep points in range 0 were left out of the line fit\. "
+    expected = (r"5 of the 12 sweep points in range 0 were left out of the line fit\. "
                 r"No peak energy: 4 \(-35 mV/nm\)\. "
-                r"No error bar: 7 to 9 \(-5 to 15 mV/nm\)\.")
+                r"No error bar: 6 to 8 \(-15 to 5 mV/nm\), 10 \(25 mV/nm\)\. ")
     for extract in (extract_dipole_lengths, extract_energy_shift):
         with pytest.warns(UserWarning, match=expected) as caught:
-            extract(track, index_ranges=[(0, 15)])
+            extract(track, index_ranges=[(0, 11)])
         assert [w.filename for w in caught] == [__file__]    # at the caller's line
 
 

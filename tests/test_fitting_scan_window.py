@@ -282,7 +282,10 @@ def test_a_dipole_is_not_made_out_of_failed_fits(field_scan, monkeypatch):
 @pytest.mark.filterwarnings("ignore:.*did not converge")
 def test_the_dipole_reports_which_points_it_used(field_scan, monkeypatch):
     _patch_line_shape_fits(monkeypatch, _fail(1))
-    result = fitting.extract_dipole_length(field_scan, x_range=WINDOW_EV)
+    with pytest.warns(UserWarning, match=r"1 of the 3 .* No peak energy: 1 \(") as caught:
+        result = fitting.extract_dipole_length(field_scan, x_range=WINDOW_EV)
+    # Raised at the caller's line, not inside the package.
+    assert [w.filename for w in caught if "left out" in str(w.message)] == [__file__]
     assert result.converged_mask.tolist() == [True, False, True]
     assert "2 of 3 used" in repr(result)
 
