@@ -614,17 +614,24 @@ def _resolve_sweep_block(scan, *, fast=None, index_fast=None,
     return data, coord, coord_label
 
 
+# How far an axis may retreat, as a fraction of its travel, before a map says that it
+# turned back.
+_TURN_TRAVEL = 0.05
+
+
 def _refuse_turning_axis(y: np.ndarray, label: str, what: str) -> None:
     """
     Refuse a sweep axis that turns back, since a map draws one pass over the other.
 
     Judged on how far the axis retreats rather than on its order: readings of a one-way
     sweep fall slightly out of order wherever a step is smaller than the meter's
-    scatter.  The limit is half the *largest* step, because with several spectra at each
-    setting most of the steps are that scatter and nothing else.  A sweep of very uneven
-    steps can therefore come back a short way without being caught.
+    scatter.  Two limits, and a retreat has to pass both.  Half the *largest* step,
+    because with several spectra at each setting most of the steps are that scatter and
+    nothing else.  And a fraction of the travel, because in a finely stepped sweep even
+    the largest step is scatter.
     """
     tol   = max(0.5 * float(np.max(np.abs(np.diff(y)))) if y.size > 1 else 0.0,
+                _TURN_TRAVEL * float(np.ptp(y)),
                 _axis_atol(y))
     moved = np.flatnonzero(np.abs(y - y[0]) > tol)
     if moved.size == 0:
@@ -737,9 +744,10 @@ def plot_spectral_map(
 
         The quantity has to run one way along the sweep.  One that turns back, as a
         hysteresis loop does, puts two rows at each coordinate and is refused;
-        ``"index"`` draws such a sweep in the order it was measured.  A return
-        shorter than half the largest step is not recognised: a power sweep from
-        100 down to 1 in decades that comes back to 10 is drawn over itself.
+        ``"index"`` draws such a sweep in the order it was measured.  A return of
+        up to 5% of the range, or up to half the largest step, is taken for meter
+        noise and drawn over the rows before it: a power sweep from 100 down to 1
+        in decades that comes back to 10 is one.
 
         Flat sweeps only.  On a nest the free axis carries its own coordinate,
         label and unit, and the y-axis follows it.

@@ -368,8 +368,8 @@ keyword in the index there. Don't re-litigate, and don't "helpfully" restore.
   `bg_region_*` reads each spectrum's own background, so it is the route. 0049.
 - Don't put `absolute_sigma=True` back into the line fits, or floor their uncertainty at
   what the error bars give. 0051.
-- Don't judge a sweep that turns back by its median step: with repeated settings that is
-  meter noise. 0052.
+- Don't judge a sweep that turns back by its median step, or by its steps alone: with
+  repeated settings or fine steps those are meter noise. 0052, 0053.
 - Don't turn the light-power warning of a contrast into a refusal, and don't apply the
   ratio it reports. 0050.
 - Don't install `examples/data` with the package. Shipped data lives in

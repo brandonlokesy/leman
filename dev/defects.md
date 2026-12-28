@@ -1802,19 +1802,20 @@ no wavelength axis to be checked, and `SyntheticSpectralSweep` reads one in the 
 not in that of `best_spectra`. The docstring of `subtract_spectrum` no longer calls a
 substrate reference a background.
 
-**A75. The check for a sweep that turns back is wrong both ways on some sweeps.** — *open*
-**[verified by running]** The other side of **A71**.
+**A75. A map can draw a short return over itself.** — *open* **S1, picture only.**
+**[verified by running]** The other side of **A71**. The check for a sweep that turned back
+also refused fine one-way sweeps, whose largest step is meter scatter; that half is **fixed
+2026-12-28** by allowing a retreat of 5% of the travel (`dev/decisions/0053`). What it does not
+recognise:
 
-*It refuses fine one-way sweeps* (**S2**). Where the steps are smaller than the meter's
-scatter, the largest step is itself scatter. Of 150 simulated power sweeps from 1 to 100 at
-0.5% noise, 54% are drawn with 200 settings and none with 400. Allowing also a retreat of 5%
-of the travel draws 97% or more of every case tried, and gives up returns shorter than that.
+- a return of 5% of the travel or less;
+- a return shorter than half the largest step. That takes very uneven steps, as in a
+  log-spaced power sweep that goes down and comes back part of the way: 100, 50, 20, 10, 5, 2,
+  1, 2, 5, 10 is drawn, with the second 2, 5 and 10 over the first;
+- a full loop with one stray reading at either end, which makes the largest step large enough
+  to hide it.
 
-*It draws a short return over itself* (**S1, picture only**). A return shorter than half the
-largest step is not recognised, and one stray reading at either end of a full loop makes the
-largest step large enough to hide the loop. Otherwise it takes very uneven steps, as in a log-spaced power sweep that goes
-down and comes back part of the way: 100, 50, 20, 10, 5, 2, 1, 2, 5, 10 is drawn, with the
-second 2, 5 and 10 over the first. Whether the group measures such sweeps is not settled. If
+Whether the group measures such sweeps is not settled. If
 it does, the rule needs the scatter of the readings at one setting, not only their steps.
 
 **A76. Whether a contrast should take a background, and what to do near the dark level.** —

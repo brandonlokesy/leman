@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Accepted |
+| **Status** | Accepted · Amended by 0053 |
 | **Date** | 2026-12-28 |
 | **Audit** | A71 · amends `0046` |
 
