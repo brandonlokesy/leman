@@ -13,7 +13,7 @@ matplotlib.use("Agg", force=True)
 import numpy as np
 import pytest
 
-from leman import plotting
+from leman import plotting, processing
 
 
 class _FakeScan:
@@ -26,7 +26,7 @@ class _FakeScan:
         x = np.linspace(-5, 5, n_pixels)
         gaussian = np.exp(-x**2 / 2)
         self.best_energy_spectra = np.stack([p * gaussian for p in peaks], axis=1)
-        self.spectra = self.best_energy_spectra.copy()
+        self.best_spectra = self.best_energy_spectra.copy()
         self.scanner_x = np.array([1.0, 2.0, 3.0])[: self.n_sweeps]
         self.scanner_y = np.array([10.0, 20.0, 30.0])[: self.n_sweeps]
 
@@ -34,7 +34,7 @@ class _FakeScan:
 def _panel(**kwargs):
     fig, ax = matplotlib.pyplot.subplots()
     panel = plotting.NormalizedSpectrumPanel(_FakeScan(), **kwargs)
-    panel.init_artists(ax, panel.n_frames)
+    panel.init_artists(ax, range(panel.n_frames))
     return panel, fig, ax
 
 
@@ -85,16 +85,18 @@ def test_frame_label_is_none_without_sweep_attrs():
     assert panel.frame_label(0) is None
 
 
-def test_smoothing_can_be_disabled():
+def test_spectra_are_drawn_unsmoothed_unless_asked():
     scan = _FakeScan()
     fig, ax = matplotlib.pyplot.subplots()
-    panel = plotting.NormalizedSpectrumPanel(scan, smooth_window=None)
-    panel.init_artists(ax, panel.n_frames)
+    panel = plotting.NormalizedSpectrumPanel(scan)
+    panel.init_artists(ax, range(panel.n_frames))
     raw_normalized = panel._normalized.copy()
+    assert np.allclose(raw_normalized, processing.normalise_minmax(
+        scan.best_energy_spectra, axis=0))
 
     fig2, ax2 = matplotlib.pyplot.subplots()
     panel2 = plotting.NormalizedSpectrumPanel(scan, smooth_window=5, smooth_poly=2)
-    panel2.init_artists(ax2, panel2.n_frames)
+    panel2.init_artists(ax2, range(panel2.n_frames))
 
     # Smoothing a clean Gaussian barely changes it, but the two arrays should
     # not be bit-identical -- proof smooth_window actually did something.

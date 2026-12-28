@@ -1,28 +1,25 @@
 """
-Tests for the diffusion-cloud analysis/plotting double-subtraction fix (A5).
+Tests for the diffusion-cloud analysis and its plots.
 
-``analyse_diffusion_cloud`` and ``plot_diffusion_cloud`` accept both a bare
-2-D array and an ``_ACImg``-family object (which may already be
-background-subtracted, from a ``bg_region`` passed at *construction* time).
-The bug: handing the plotting function's already-corrected ``.img`` array
-to the analysis function, plus a *second* ``bg_region``, subtracted twice.
-The fix relies on passing the image *object* through so ``_load_image`` can
-apply its own "use img_raw for an _ACImg" rule, and on
-``DiffusionResult.image`` carrying the array that was actually analysed
-(what a caller should display), rather than every caller re-deriving it.
+The background is the part with two places to declare it: on the loader, when the
+image is read, and on the analysis call.  Either one alone has to be enough, both
+together have to remove one pedestal, and ``DiffusionResult.image`` has to carry the
+array that was actually analysed, which is what a caller should display.
 """
 
 import matplotlib
 matplotlib.use("Agg")
 
 import numpy as np
+import pytest
 
 from leman import plotting
 from leman.diffusion import (
+    DiffusionSequenceResult,
     analyse_diffusion_cloud,
     analyse_diffusion_sequence,
 )
-from leman.loaders import ACImg
+from leman.loaders import ACImg, ACImgSweep
 
 BG_LEVEL  = 50.0
 BG_REGION = (slice(0, 3), slice(0, 3))  # flat corner patch, away from the cloud
@@ -65,6 +62,84 @@ def test_analyse_diffusion_cloud_on_a_bare_array_still_subtracts_once(tmp_path):
 
     result = analyse_diffusion_cloud(img, bg_region=BG_REGION, smooth_sigma=0.0)
     assert np.allclose(result.image[BG_REGION], 0.0, atol=1e-9)
+
+
+CLOUD_AREA = 9.0            # _make_image's 3 x 3 patch, whatever it sits on
+
+
+def test_a_region_declared_on_the_image_reaches_the_analysis(tmp_path):
+    # Without it the threshold is a fraction of the pedestal and the "cloud" is the
+    # whole frame.
+    path = tmp_path / "frame.csv"
+    img  = np.full((10, 10), 600.0)
+    img[5:8, 5:8] += 500.0
+    np.savetxt(path, img, delimiter=",")
+
+    declared = analyse_diffusion_cloud(ACImg(path, bg_region=BG_REGION))
+    passed   = analyse_diffusion_cloud(ACImg(path), bg_region=BG_REGION)
+    assert declared.area_px2 == passed.area_px2 == CLOUD_AREA
+    assert np.array_equal(declared.image, passed.image)
+
+
+def test_a_region_declared_on_the_scan_reaches_every_frame(tmp_path):
+    for i in range(3):
+        img = np.full((10, 10), 600.0)
+        img[5:8, 5:8] += 500.0 + i
+        np.savetxt(tmp_path / f"pl_iter_{i}.csv", img, delimiter=",")
+    kwargs = dict(smooth_sigma=0.0)
+
+    declared = analyse_diffusion_sequence(
+        ACImgSweep(tmp_path, prefix="pl_", bg_region=BG_REGION), **kwargs)
+    passed   = analyse_diffusion_sequence(
+        ACImgSweep(tmp_path, prefix="pl_"), bg_region=BG_REGION, **kwargs)
+    assert [f.area_px2 for f in declared.frames] == [CLOUD_AREA] * 3
+    assert [f.area_px2 for f in passed.frames]   == [CLOUD_AREA] * 3
+
+
+def test_a_region_given_to_the_analysis_replaces_the_declared_one(tmp_path):
+    # Two different patches, 50 counts apart.  The result is the one asked for here,
+    # not the sum of both.
+    path = tmp_path / "frame.csv"
+    img  = np.full((10, 10), 600.0)
+    img[:3, 7:] = 650.0
+    img[5:8, 5:8] += 500.0
+    np.savetxt(path, img, delimiter=",")
+    other = (slice(0, 3), slice(7, 10))
+
+    result = analyse_diffusion_cloud(ACImg(path, bg_region=BG_REGION), bg_region=other)
+    assert np.allclose(result.image, img - 650.0)
+
+
+@pytest.mark.parametrize("stat", ["Median", "mediam", "max"])
+def test_a_misspelt_statistic_is_refused(tmp_path, stat):
+    # Taken for the mean, it lets one cosmic ray in the patch move the level.
+    path = _make_image(tmp_path)
+    with pytest.raises(ValueError, match="bg_stat"):
+        analyse_diffusion_cloud(ACImg(path), bg_region=BG_REGION, bg_stat=stat)
+    with pytest.raises(ValueError, match="bg_stat"):
+        ACImg(path, bg_region=BG_REGION, bg_stat=stat)
+
+
+@pytest.mark.parametrize("region, message", [
+    (((0, 3), (0, 3)),                 "two slices"),       # indexes 2 pixels
+    (slice(0, 3),                      "two slices"),
+    ((slice(0, 3), 2),                 "two slices"),
+    ((slice(20, 30), slice(0, 3)),     "does not lie inside"),   # median of nothing
+    ((slice(8, 12), slice(0, 3)),      "does not lie inside"),
+    ((slice(3, 3), slice(0, 3)),       "does not lie inside"),
+])
+def test_a_region_that_is_not_a_patch_of_the_image_is_refused(tmp_path, region, message):
+    path = _make_image(tmp_path)
+    with pytest.raises(ValueError, match=message):
+        ACImg(path, bg_region=region)
+    with pytest.raises(ValueError, match=message):
+        analyse_diffusion_cloud(ACImg(path), bg_region=region)
+
+
+def test_a_region_may_count_from_the_far_edge(tmp_path):
+    path   = _make_image(tmp_path)
+    region = (slice(-2, None), slice(None, 3))
+    assert np.allclose(ACImg(path, bg_region=region).img[region], 0.0)
 
 
 def test_plot_diffusion_cloud_displays_the_same_array_it_analysed(tmp_path):
@@ -167,4 +242,63 @@ def test_the_trajectory_plot_still_says_px_without_a_scale():
 
     # use_real=True but nothing was converted, so the pixel branch holds.
     assert ax.get_ylabel() == "Centroid (px)"
+    matplotlib.pyplot.close(fig)
+
+
+# ---------------------------------------------------------------------------
+# One value per frame, one analysis per frame
+# ---------------------------------------------------------------------------
+#
+# Frames, their analyses and their values are paired by position alone.  A wrong
+# length is the only sign that they come from different acquisitions, and without a
+# check the animation plays on with the wrong labels.
+
+
+class _Sequence:
+    laser_ref = None
+    bg_region = None
+
+    def __init__(self, n_frames):
+        self.n_frames = n_frames
+
+    def load_frame(self, idx):
+        return _plain_cloud()
+
+
+@pytest.mark.parametrize("values", [[1.0, 2.0], [1.0, 2.0, 3.0, 4.0], 5.0,
+                                    [[1.0], [2.0], [3.0]]])
+def test_values_that_are_not_one_per_frame_are_refused(values):
+    scan   = _Sequence(3)
+    result = analyse_diffusion_sequence(scan)
+    message = r"var_array needs one value per frame, so shape \(3,\)"
+    figures = matplotlib.pyplot.get_fignums()
+    with pytest.raises(ValueError, match=message):
+        analyse_diffusion_sequence(scan, var_array=values)
+    with pytest.raises(ValueError, match=message):
+        DiffusionSequenceResult(frames=result.frames, var_array=values)
+    with pytest.raises(ValueError, match=message):
+        plotting.DiffusionCloudPanel(scan, var_array=values)
+    with pytest.raises(ValueError, match=message):
+        plotting.animate_real_space_PL_map(scan, var_array=values)
+    assert matplotlib.pyplot.get_fignums() == figures       # refused before drawing
+
+
+@pytest.mark.parametrize("n_analysed", [2, 4])
+def test_an_analysis_of_another_scan_is_refused(n_analysed):
+    result = analyse_diffusion_sequence(_Sequence(n_analysed))
+    with pytest.raises(ValueError, match=f"holds {n_analysed} analysed frames .* has 3"):
+        plotting.DiffusionCloudPanel(_Sequence(3), seq_result=result)
+
+
+def test_the_panel_labels_each_frame_with_its_own_value():
+    result = analyse_diffusion_sequence(_Sequence(3), var_array=[10.0, 20.0, 30.0],
+                                        var_label="Power", var_units="uW")
+    panels = [plotting.DiffusionCloudPanel(_Sequence(3), seq_result=result)]
+    fig, anim = plotting.animate_panels(panels, frames=[2, 0])
+    titles = []
+    for frame in anim.new_frame_seq():
+        anim._func(frame)
+        titles.append(fig.get_suptitle())
+    assert [t.split("|")[-1].strip() for t in titles] == ["Power: 30 uW", "Power: 10 uW"]
+    anim._draw_was_started = True                 # stepped by hand, never rendered
     matplotlib.pyplot.close(fig)

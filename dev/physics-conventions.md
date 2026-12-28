@@ -123,15 +123,24 @@ dual-gate anti-symmetric sweep buys.
 - **The Jacobian cancels in a ratio.** `(S·λ²/hc)/(R·λ²/hc) = S/R` exactly, so an
   energy-axis contrast is built with the Jacobian off regardless of what was requested,
   and applying it to the numerator alone is an error.
-- **Sample and reference must share an exposure.** For a reference scaled by `k`,
-  `(S − kR)/(kR)` is a *biased* contrast, not a rescaled one — so a reference taken at
-  a different integration time or excitation power gives a wrong answer that no later
-  normalisation repairs. A 2-row reference CSV carries no parameter rows, so this
-  cannot be checked or corrected automatically: matching the acquisition, or supplying
-  the ratio explicitly, is the caller's responsibility. Same shape of problem as gate
-  polarity.
+- **Sample and reference must share an exposure time and a light power.** For a reference
+  scaled by `k`, `(S − kR)/(kR)` is a *biased* contrast, not a rescaled one — so a
+  reference taken at a different integration time or excitation power gives a wrong answer
+  that no later normalisation repairs. The power is compared when the reference is a sweep
+  that records it, and a difference above 1% warns. A 2-row reference CSV carries no
+  parameter rows and no AttoCube export records the exposure time, so matching those, or
+  supplying the ratio explicitly, is the caller's responsibility. Same shape of problem as
+  gate polarity.
+- **"Background" names two different subtractions.** The detector's dark response comes off
+  the counts before the ratio; that is what `bg_spectrum=` and `bg_region_*=` do. A baseline
+  that flattens the contrast, such as interference fringes, comes off the contrast after the
+  ratio, and the package has no step for it. A slope in the light source is neither: it
+  multiplies both spectra and divides out. See **A76** in `dev/defects.md`.
 - Background comes off **both** arrays before the ratio — a pedestal in either biases a
   contrast non-linearly.
+- **The detector background changes with exposure time**, so each spectrum needs the
+  background of its own exposure. A dark window in the spectrum itself always is that; a
+  separately measured background is only for spectra taken at its exposure.
 - A grid mismatch between sample and reference is refused rather than interpolated:
   resampling changes the numbers and smooths the data.
 

@@ -31,7 +31,7 @@ from .constants import HC_EV_NM, _x_axis_name_unit
 # The spectra- and frame-source registries name attributes on the loader classes,
 # so they live with them; the resolvers are imported here because this is where
 # callers of ``spectra_source=`` and ``frame_source=`` are.
-from .loaders import _SPECTRA_SOURCES, _resolve_spectra, _resolve_frame
+from .loaders import _SPECTRA_SOURCES, _axis_atol, _resolve_spectra, _resolve_frame
 
 # Optional colormap packages (pip install "leman[colormaps]").
 # Imported for their side effect alone: each registers its colormaps into
@@ -351,8 +351,8 @@ class MultiStarkPlot(NamedTuple):
     fig     : matplotlib.figure.Figure
     ax      : matplotlib.axes.Axes
     scatter : matplotlib.collections.PathCollection or None
-        The scatter of peak energies outside any segment range (greyed
-        out), ``None`` when every point belongs to a segment.
+        The peak energies that no segment's line was fitted to (greyed out),
+        ``None`` when there are none.
     lines   : list of matplotlib.lines.Line2D
         One per segment's linear fit, in segment order.
     """
@@ -451,7 +451,7 @@ def _signal_label(obj, normalized: bool = False, source: str = None) -> str:
     name, unit = _signal_name_unit(obj, source)
     if normalized and unit:
         unit = "norm."
-    return f"{name} ({unit})" if unit else name
+    return _with_unit(name, unit)
 
 
 def _refuse_rescaled_clim(clim, rescale_img: bool, what: str) -> None:
@@ -609,9 +609,50 @@ def _resolve_sweep_block(scan, *, fast=None, index_fast=None,
         # as the axis= of the loader accessors the resolver is shared with.
         values, label, unit = scan._lookup_axis(axis, param=axis_param)
         coord       = np.asarray(values, dtype=float)
-        coord_label = f"{label} ({unit})" if unit else label
+        coord_label = _with_unit(label, unit)
 
     return data, coord, coord_label
+
+
+# How far an axis may retreat, as a fraction of its travel, before a map says that it
+# turned back.
+_TURN_TRAVEL = 0.05
+
+
+def _refuse_turning_axis(y: np.ndarray, label: str, what: str) -> None:
+    """
+    Refuse a sweep axis that turns back, since a map draws one pass over the other.
+
+    Judged on how far the axis retreats rather than on its order: readings of a one-way
+    sweep fall slightly out of order wherever a step is smaller than the meter's
+    scatter.  Two limits, and a retreat has to pass both.  Half the *largest* step,
+    because with several spectra at each setting most of the steps are that scatter and
+    nothing else.  And a fraction of the travel, because in a finely stepped sweep even
+    the largest step is scatter.
+    """
+    tol   = max(0.5 * float(np.max(np.abs(np.diff(y)))) if y.size > 1 else 0.0,
+                _TURN_TRAVEL * float(np.ptp(y)),
+                _axis_atol(y))
+    moved = np.flatnonzero(np.abs(y - y[0]) > tol)
+    if moved.size == 0:
+        return
+
+    # Flipped if it starts downwards, so "forward" is always up and the retreat at each
+    # point is the drop from the furthest reached so far.
+    forward = np.sign(y[moved[0]] - y[0]) * y
+    retreat = np.maximum.accumulate(forward) - forward
+    back    = np.flatnonzero(retreat > tol)
+    if back.size == 0:
+        return
+
+    turn = int(np.argmax(forward[:back[0] + 1]))
+    raise ValueError(
+        f"{what}: {label} turns back at sweep point {turn}, where it reads "
+        f"{y[turn]:.4g}. Rows are placed at their coordinate, so the points after it "
+        f"would be drawn over the ones before. y_axis='index' draws every point, in "
+        f"the order measured. If the sweep is a grid of two quantities, declare it "
+        f"with fast_sweep= and slow_sweep= at load time instead."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -701,6 +742,13 @@ def plot_spectral_map(
         This is **not** *x_axis*'s vocabulary: ``"energy"`` and ``"wavelength"``
         order the detector pixels and are not sweep quantities.
 
+        The quantity has to run one way along the sweep.  One that turns back, as a
+        hysteresis loop does, puts two rows at each coordinate and is refused;
+        ``"index"`` draws such a sweep in the order it was measured.  A return of
+        up to 5% of the range, or up to half the largest step, is taken for meter
+        noise and drawn over the rows before it: a power sweep from 100 down to 1
+        in decades that comes back to 10 is one.
+
         Flat sweeps only.  On a nest the free axis carries its own coordinate,
         label and unit, and the y-axis follows it.
     x_axis : {"energy", "wavelength"}
@@ -714,7 +762,10 @@ def plot_spectral_map(
         Median filter size, applied to the block before it is drawn.  The
         footprint is square, so a value ``n`` above ``1`` takes the median over
         ``n`` detector pixels **and** ``n`` neighbouring sweep points, which are
-        independent measurements.  ``1``, the default, applies no filter.
+        independent measurements.  A blank cell stays blank and is left out of the
+        medians around it, which on a large map with many blank cells takes a lot
+        of memory above ``3``: see :func:`~leman.processing.smooth_median`.  ``1``,
+        the default, applies no filter.
     clim : tuple of (vmin, vmax), optional
         Colour axis limits, in the data's own units.  Auto-scaled if ``None``.
         Cannot be given together with *rescale_img*.
@@ -745,7 +796,8 @@ def plot_spectral_map(
     ValueError
         If the nest pinning does not match the scan — none named on a nest, more
         than one named, or any named on a flat sweep; or if *y_axis* is not
-        ``"sweep"`` on a nested scan, or names no quantity this scan holds.  Or
+        ``"sweep"`` on a nested scan, or names no quantity this scan holds; or if
+        the y-axis quantity of a flat sweep turns back on itself.  Or
         if *clim* and *rescale_img* are given together: the limits are read in
         the data's own units, which the rescale replaces.
 
@@ -779,6 +831,8 @@ def plot_spectral_map(
         spectra_source=spectra_source, x_axis=x_axis,
         what="plot_spectral_map()",
     )
+    if not scan.is_nested:
+        _refuse_turning_axis(y, ylabel, "plot_spectral_map()")
 
     # Copied because the filters below build on it, and because a pinned nest
     # arrives as a view into the scan's own array — see get_spectrum_at — which
@@ -852,6 +906,11 @@ def plot_pl_map_Vab_scan(*args, **kwargs) -> tuple:
 # Spectrum plots
 # ---------------------------------------------------------------------------
 
+def _with_unit(name: str, unit: str) -> str:
+    """``"Power (µW)"``, or the bare name when no unit is known."""
+    return f"{name} ({unit})" if unit else name
+
+
 def _coordinate_text(label: str, value: float, unit: str) -> str:
     """
     ``"Top gate (V) = 1.5"`` — one coordinate named, with its unit when known.
@@ -859,8 +918,7 @@ def _coordinate_text(label: str, value: float, unit: str) -> str:
     The same composition ``sweep_axis_label`` uses, so every legend this module
     writes reads the same whichever axis the point was addressed on.
     """
-    named = f"{label} ({unit})" if unit else label
-    return f"{named} = {float(value):.4g}"
+    return f"{_with_unit(label, unit)} = {float(value):.4g}"
 
 
 # The coordinate each position keyword pairs with, for messages that offer the
@@ -1002,13 +1060,8 @@ def _sweep_point_label(scan, idx: int, axis: str) -> str:
         values, lbl, unit = scan._lookup_axis(axis)
         return _coordinate_text(lbl, values[idx], unit)
 
-    # Fall back to whatever the scan says it swept rather than to a gate
-    # voltage: a gate role needs a declared wiring, and the sweep axis is
-    # already the scan's own answer to "what varied", labelled and in its own
-    # units.  A field needs a geometry and two declared gates, so check the
-    # device first — reading scan.ef without them raises.
-    if scan.is_dual_gated and scan.ef is not None:
-        return f"$E_F$ = {scan.ef[idx]:.1f} mV/nm"
+    # The scan's own answer to "what varied", and never a field worked out beside it:
+    # on a power sweep of a dual-gated device that is one number for every line.
     return _coordinate_text(scan.sweep_label, scan.sweep_axis[idx],
                             scan.sweep_unit)
 
@@ -1420,7 +1473,8 @@ def plot_current(
     -------
     CurrentPlot
         Named 4-tuple of the figure, current axes, power axes and current
-        traces.
+        traces.  The axes are labelled in the units the scan declares for those
+        rows.
 
     Raises
     ------
@@ -1444,11 +1498,14 @@ def plot_current(
     else:
         x, xlabel = scan.sweep_axis, scan.sweep_axis_label
 
+    # attr -> unit.  Read off the scan, because curated_units= can redeclare it.
+    units = {attr: unit for attr, (_, _, unit) in scan.curated_parameters.items()}
+
     # A declared electrode need not have a recorded current: it may be grounded
     # with no row, or driven by something that is not a source-meter channel.  The
     # scan already encodes those rules, so ask it and skip what it refuses rather
     # than restating the conditions here.
-    lines = []
+    lines, drawn = [], []
     for attr, label in (("i_top",     r"$I_\mathrm{top}$"),
                         ("i_bot",     r"$I_\mathrm{bot}$"),
                         ("i_channel", r"$I_\mathrm{ch}$")):
@@ -1458,6 +1515,7 @@ def plot_current(
             continue
         line, = ax_left.plot(x, current, label=label)
         lines.append(line)
+        drawn.append(units[attr])
 
     if not lines:
         raise ValueError(
@@ -1471,13 +1529,18 @@ def plot_current(
 
     ax_left.axhline(0, color="k", linewidth=0.6, linestyle="--", alpha=0.4)
     ax_left.set_xlabel(xlabel)
-    ax_left.set_ylabel("Current (nA)")
+    # One axis, so one unit when the electrodes agree.  When they were declared in
+    # different ones the numbers share no scale, and each trace says its own.
+    if len(set(drawn)) > 1:
+        for line, unit in zip(lines, drawn):
+            line.set_label(_with_unit(line.get_label(), unit))
+    ax_left.set_ylabel(_with_unit("Current", drawn[0] if len(set(drawn)) == 1 else ""))
 
     ax_right = ax_left.twinx()
     ax_right.spines["right"].set_visible(True)
     l_power, = ax_right.plot(x, scan.power, color=color_power, linestyle="--",
                              label="Power")
-    ax_right.set_ylabel("Power (µW)")
+    ax_right.set_ylabel(_with_unit("Power", units["power"]))
 
     ax_left.legend(handles=lines + [l_power], loc="best", frameon=False)
     fig.tight_layout()
@@ -1647,8 +1710,9 @@ def plot_image(
     show_axes : bool
         Show axis ticks/labels. Set ``False`` to hide them entirely.
     extent : tuple of (left, right, bottom, top), optional
-        Data coordinates of the image's outer edges, e.g.
-        ``(x.min(), x.max(), y.min(), y.max())`` for a map in µm.  ``None``
+        Data coordinates of the image's outer edges, which lie half a pixel
+        beyond the positions of the first and last pixels.  A
+        :class:`~leman.loaders.RamanMap` supplies them as ``extent``.  ``None``
         (default) leaves the axes in pixel-index units — the array carries no
         unit, only row and column numbers, so this is the caller's to supply.
     origin : {``"upper"``, ``"lower"``}
@@ -2082,8 +2146,8 @@ def animate_real_space_PL_map(
     ax : matplotlib.axes.Axes, optional
     var_array : array-like, optional
         Values of the swept parameter, one per frame (e.g. electric field,
-        optical power, gate voltage). When ``None``, no per-frame subtitle
-        is shown.
+        optical power, gate voltage); any other length is refused. When
+        ``None``, no per-frame subtitle is shown.
     var_label : str
         Label prepended to the per-frame value, e.g. ``"Power"``.
         Produces ``"Power: 1.23 µW"``.  Pass ``""`` (default) to show
@@ -2137,6 +2201,9 @@ def animate_real_space_PL_map(
     ...     title     = "Power-dependent PL",
     ... )
     """
+    if var_array is not None:
+        var_array = processing._per_frame(var_array, scan.n_frames, "var_array")
+
     fig, ax = plot_real_space_PL_map(scan, ax, idx=0, xlabel=xlabel, ylabel=ylabel,
                                      cmap=(cmap), frame_source=frame_source)
     im = ax.images[0] if ax.images else ax.imshow(
@@ -2232,7 +2299,8 @@ def plot_stark_shift(
         ax.plot(ef_plot, E_plot, "o", color=color_data,
                 markersize=3, label="Peak energy")
 
-    if show_fit:
+    # A view that holds no fitted point has no span to draw the line over.
+    if show_fit and ef_plot.size:
         ef_line = np.linspace(ef_plot.min(), ef_plot.max(), 300)
         label   = (
             f"Linear fit\n"
@@ -2385,7 +2453,7 @@ def plot_multi_stark_shift(
     Plot the multi-range DC Stark shift with linear fits per segment.
 
     Draws peak energy vs. the sweep coordinate for every sweep point
-    (greyed out outside any range) and overlays each segment's linear
+    (greyed out where no line was fitted to it) and overlays each segment's linear
     fit with its dipole length in the legend.
 
     Parameters
@@ -2954,7 +3022,7 @@ class NormalizedSpectrumPanel(AnimationPanel):
     Parameters
     ----------
     scan : ACSpectralSweep (or any object exposing ``energy``/
-        ``wavelength`` plus ``best_energy_spectra``/``spectra`` of shape
+        ``wavelength`` plus ``best_energy_spectra``/``best_spectra`` of shape
         ``(n_pixels, n_sweeps)``)
     x_axis : {"energy", "wavelength"}
     secondary_x_axis : bool
@@ -2975,7 +3043,7 @@ class NormalizedSpectrumPanel(AnimationPanel):
         run once per spectrum before either the colour metric or the
         normalized curve is computed, so both reflect the same smoothed
         data rather than two disagreeing versions of it. ``smooth_window=None``
-        skips smoothing.
+        (default) applies no smoothing.
     colorbar_label : str
         Ignored when ``cmap=None``. Labelled as the *peak* of each frame,
         not the trace's own intensity scale: the colour (and this colorbar)
@@ -3016,7 +3084,7 @@ class NormalizedSpectrumPanel(AnimationPanel):
         x_axis           : str   = "energy",
         secondary_x_axis : bool  = False,
         cmap             : str   = "inferno",
-        smooth_window          = 11,
+        smooth_window          = None,
         smooth_poly      : int  = 3,
         colorbar_label   : str  = "Peak intensity (counts)",
         sweep_attrs             = None,
@@ -3048,18 +3116,18 @@ class NormalizedSpectrumPanel(AnimationPanel):
     def n_frames(self) -> int:
         return self.scan.n_sweeps
 
-    def init_artists(self, ax, n_frames: int) -> None:
+    def init_artists(self, ax, frames) -> None:
         x, xlabel = _resolve_x_axis(self.scan, self.x_axis)
-        y_full = (self.scan.best_energy_spectra if self.x_axis == "energy"
-                  else self.scan.spectra)
-        raw = np.asarray(y_full[:, :n_frames], dtype=float)
+        # Every array stays full length and is read at the frame's own index, so a
+        # window or a reordering needs nothing here, and the colour scale spans the
+        # whole scan whichever frames are shown.
+        y = np.asarray(_resolve_spectra(self.scan, "best", self.x_axis), dtype=float)
+        y = processing.maybe_smooth(y, self.smooth_window, self.smooth_poly, axis=0)
 
-        raw = processing.maybe_smooth(raw, self.smooth_window, self.smooth_poly, axis=0)
-
-        self._peaks      = raw.max(axis=0)
-        self._normalized = processing.normalise_minmax(raw, axis=0)
-        self._sweep_vals = [np.asarray(getattr(self.scan, attr))[:n_frames]
-                             for attr in self.sweep_attrs]
+        self._peaks      = y.max(axis=0)
+        self._normalized = processing.normalise_minmax(y, axis=0)
+        self._sweep_vals = [np.asarray(getattr(self.scan, attr))
+                            for attr in self.sweep_attrs]
 
         # A previous init_artists call (re-using this panel instance) would
         # otherwise leave its colorbar in place, stacking a second one onto
@@ -3097,11 +3165,10 @@ class NormalizedSpectrumPanel(AnimationPanel):
             secax = ax.secondary_xaxis("top", functions=(convert, convert))
             secax.set_xlabel(other_label)
 
+        first = frames[0]
+        (self._line,) = ax.plot(x, self._normalized[:, first])
         if self.cmap is not None:
-            (self._line,) = ax.plot(x, self._normalized[:, 0],
-                                     color=self.cmap(self._norm(self._peaks[0])))
-        else:
-            (self._line,) = ax.plot(x, self._normalized[:, 0])
+            self._line.set_color(self.cmap(self._norm(self._peaks[first])))
 
     def update(self, frame: int) -> tuple:
         self._line.set_ydata(self._normalized[:, frame])
@@ -3126,7 +3193,8 @@ class TrimmedImageSequence:
 
     Useful when a sequence needs trimming (e.g. one extra frame at the end
     relative to a paired spectral sweep) or reordering, without loading
-    anything twice: :meth:`load_frame` is forwarded to *base_scan* by index.
+    anything twice: :meth:`load_frame` and :meth:`load_frame_bg` are forwarded to
+    *base_scan* by index, and its ``laser_ref`` and ``bg_region`` are carried over.
 
     Parameters
     ----------
@@ -3145,6 +3213,7 @@ class TrimmedImageSequence:
         self._base     = base_scan
         self._indices  = list(frame_indices)
         self.laser_ref = getattr(base_scan, "laser_ref", None)
+        self.bg_region = getattr(base_scan, "bg_region", None)
 
     @property
     def n_frames(self) -> int:
@@ -3153,87 +3222,8 @@ class TrimmedImageSequence:
     def load_frame(self, idx: int):
         return self._base.load_frame(self._indices[idx])
 
-
-class GridImageSequence:
-    """
-    A pre-built ``(height, width, n_frames)`` stack, presented as an
-    :class:`ImageSequencePanel`-compatible sequence.
-
-    For a stack already reshaped or reordered outside any loader — e.g.
-    :meth:`~leman.loaders._Sweep.as_image_grid` followed
-    by :func:`~leman.processing.reorder_grid` — rather than one
-    that still has a ``load_frame`` of its own to forward to, which is what
-    :class:`TrimmedImageSequence` is for.
-
-    Parameters
-    ----------
-    frames : np.ndarray, shape (height, width, n_frames)
-    laser_ref : ACLaserRefImg, optional
-    """
-
-    def __init__(self, frames, laser_ref=None):
-        self._frames   = frames
-        self.laser_ref = laser_ref
-
-    @property
-    def n_frames(self) -> int:
-        return self._frames.shape[-1]
-
-    def load_frame(self, idx: int):
-        return self._frames[:, :, idx]
-
-
-class GridSweep:
-    """
-    A spectral sweep's frames, reordered outside any loader, presented as a
-    :class:`NormalizedSpectrumPanel`-compatible scan.
-
-    For per-frame arrays already reshaped or reordered — e.g. via
-    :meth:`~leman.loaders._Sweep.as_grid` followed by
-    :func:`~leman.processing.reorder_grid` — since the original
-    sweep object's own arrays are in the wrong order for that reordering to
-    apply to directly.
-
-    Parameters
-    ----------
-    base_scan : object exposing ``energy``/``wavelength``
-        Source of the axes, which do not depend on frame order and so are
-        taken as-is.
-    best_energy_spectra : np.ndarray, shape (n_pixels, n_frames), optional
-        Needed for a :class:`NormalizedSpectrumPanel` built with the default
-        ``x_axis="energy"``.
-    spectra : np.ndarray, shape (n_pixels, n_frames), optional
-        Needed only for ``x_axis="wavelength"``.
-    **sweep_attrs
-        Per-frame arrays, already reordered to match *best_energy_spectra*,
-        exposed under their given names — e.g. ``scanner_x=...`` for a
-        :class:`NormalizedSpectrumPanel`'s ``sweep_attrs=["scanner_x"]``.
-
-    Raises
-    ------
-    ValueError
-        If neither *best_energy_spectra* nor *spectra* is given — there
-        would then be no way to know ``n_sweeps``.
-    """
-
-    def __init__(self, base_scan, best_energy_spectra=None, spectra=None, **sweep_attrs):
-        self.energy    = base_scan.energy
-        self.wavelength = base_scan.wavelength
-
-        sized = best_energy_spectra if best_energy_spectra is not None else spectra
-        if sized is None:
-            raise ValueError(
-                "GridSweep needs best_energy_spectra, spectra, or both, to "
-                "know n_sweeps."
-            )
-        self.n_sweeps = sized.shape[-1]
-
-        if best_energy_spectra is not None:
-            self.best_energy_spectra = best_energy_spectra
-        if spectra is not None:
-            self.spectra = spectra
-        for name, value in sweep_attrs.items():
-            setattr(self, name, value)
+    def load_frame_bg(self, idx: int):
+        return self._base.load_frame_bg(self._indices[idx])
 
 
 # Map output file extensions to the Matplotlib animation writer that handles
@@ -3823,9 +3813,8 @@ def trim_to_sweep_count(image_scan, n_sweeps: int, auto_trim: bool = True):
         If ``image_scan`` has more frames than *n_sweeps*, wrap it in a
         :class:`TrimmedImageSequence` keeping only the first *n_sweeps*, with
         a ``UserWarning`` naming how many frames were dropped. ``False``
-        returns *image_scan* unchanged, so a caller that requires an exact
-        match (e.g. :meth:`~.ACSpectralSweep.as_image_grid`) raises its
-        own, more specific error instead.
+        returns *image_scan* unchanged, leaving a caller that requires an exact
+        match to refuse it.
 
     Returns
     -------
@@ -3844,7 +3833,7 @@ def trim_to_sweep_count(image_scan, n_sweeps: int, auto_trim: bool = True):
             UserWarning, stacklevel=2,
         )
         return TrimmedImageSequence(image_scan, range(n_sweeps))
-    return image_scan  # let as_image_grid raise its own, more specific error
+    return image_scan  # the caller knows what the mismatch means
 
 
 def animate_wl_pl_spectra_grid(
@@ -3915,56 +3904,57 @@ def animate_wl_pl_spectra_grid(
         An image sequence with more frames than ``scan.n_sweeps`` is trimmed
         to the first ``scan.n_sweeps`` — the AttoCube exporter can write one
         frame more than its paired sweep — with a ``UserWarning``
-        naming how many frames were dropped. ``False`` raises instead, via
-        :meth:`~.ACSpectralSweep.as_image_grid`'s own error.
+        naming how many frames were dropped. ``False`` raises instead.
     save : str, optional
         As :func:`animate_wl_pl_spectra`.
     **engine_kwargs
         Forwarded to :func:`animate_panels` (e.g. ``interval_ms``, ``writer``).
+        Not ``frames=``, which the traversal arguments set.
 
     Returns
     -------
     fig, anim
+        The frame counter names each frame by its index in the files, so it runs
+        out of order when the traversal does.
+
+    Raises
+    ------
+    ValueError
+        If *scan* declares no nest, or an image sequence does not carry one frame
+        per sweep point.
 
     See Also
     --------
     animate_wl_pl_spectra : the flat-sweep counterpart.
     """
-    laser_style = laser_style or {}
-    # NormalizedSpectrumPanel itself accepts sweep_units as a single string or a
-    # per-attribute list -- only sweep_attrs needs expanding here, to index
-    # axis_grids below.
-    sweep_attrs = [sweep_attrs] if isinstance(sweep_attrs, str) else list(sweep_attrs)
-    order_kwargs = dict(inner_axis=inner_axis, reverse_fast=reverse_fast, reverse_slow=reverse_slow)
-
-    spectra_key  = "best_energy_spectra" if x_axis == "energy" else "spectra"
-    spectra_grid = scan.as_grid(getattr(scan, spectra_key))
-    axis_grids   = {attr: scan.as_grid(np.asarray(getattr(scan, attr))) for attr in sweep_attrs}
+    # The sweep points' own indices, laid on the nest and read back in the order
+    # asked for.  Every panel keeps its scan as loaded and is handed these, so an
+    # image, its spectrum and its position label cannot be reordered differently.
+    order = processing.reorder_grid(
+        scan.as_grid(np.arange(scan.n_sweeps)),
+        inner_axis=inner_axis, reverse_fast=reverse_fast, reverse_slow=reverse_slow,
+    )
 
     panels = []
     for image_scan, title, cmap in ((wl, wl_title, wl_cmap), (pl, pl_title, pl_cmap)):
         if image_scan is None:
             continue
         image_scan = trim_to_sweep_count(image_scan, scan.n_sweeps, auto_trim)
-        image_grid = scan.as_image_grid(image_scan)
+        if image_scan.n_frames != scan.n_sweeps:
+            raise ValueError(
+                f"the {title!r} sequence has {image_scan.n_frames} frames and the "
+                f"sweep has {scan.n_sweeps} points; frame i is shown with point i, "
+                f"so the two counts have to match."
+            )
         panels.append(ImageSequencePanel(
-            GridImageSequence(processing.reorder_grid(image_grid, **order_kwargs),
-                               laser_ref=getattr(image_scan, "laser_ref", None)),
-            title=title, cmap=cmap, **laser_style,
-        ))
+            image_scan, title=title, cmap=cmap, **(laser_style or {})))
 
     panels.append(NormalizedSpectrumPanel(
-        GridSweep(
-            scan,
-            **{spectra_key: processing.reorder_grid(spectra_grid, **order_kwargs)},
-            **{attr: processing.reorder_grid(grid, **order_kwargs)
-               for attr, grid in axis_grids.items()},
-        ),
-        x_axis=x_axis, secondary_x_axis=secondary_x_axis,
+        scan, x_axis=x_axis, secondary_x_axis=secondary_x_axis,
         sweep_attrs=sweep_attrs, sweep_units=sweep_units,
     ))
 
-    return animate_panels(panels, save=save, **engine_kwargs)
+    return animate_panels(panels, frames=order, save=save, **engine_kwargs)
 
 
 # ---------------------------------------------------------------------------
@@ -4129,10 +4119,7 @@ def plot_diffusion_cloud(
         centroid and area without a separate call.
     """
     if result is None:
-        # Pass the image object/path/array straight through -- _load_image
-        # already knows to use an _ACImg's *raw* array so that the
-        # bg_region below is the only subtraction that happens. Handing it
-        # an already-corrected `.img` here would subtract twice.
+        # The image object itself, so a bg_region declared on it is found.
         result = _diffusion.analyse_diffusion_cloud(
             image,
             threshold    = threshold,
@@ -4386,6 +4373,12 @@ class DiffusionCloudPanel(AnimationPanel):
         bg_region_color   : str   = "orange",
     ):
         self.scan           = scan
+        if seq_result is not None and len(seq_result.frames) != self.n_frames:
+            raise ValueError(
+                f"seq_result holds {len(seq_result.frames)} analysed frames and this "
+                f"scan has {self.n_frames}; contour i is drawn on frame i, so it has "
+                f"to be the analysis of this scan."
+            )
         self._seq_result    = seq_result
         self.title          = title
         self.cmap           = cmap
@@ -4408,7 +4401,9 @@ class DiffusionCloudPanel(AnimationPanel):
         self.laser_halo_color    = laser_halo_color
         self._laser_circle       = None   # artist stored for blit
         # swept-variable display (None means "inherit from seq_result later")
-        self._var_array_override = np.asarray(var_array) if var_array is not None else None
+        self._var_array_override = (
+            None if var_array is None
+            else processing._per_frame(var_array, self.n_frames, "var_array"))
         self._var_label_override = var_label
         self._var_units_override = var_units
         self._var_fmt        = var_fmt
@@ -4468,15 +4463,12 @@ class DiffusionCloudPanel(AnimationPanel):
         3. ``None`` — no per-frame subtitle is shown.
 
         The array is kept at full length and read at each frame's own index, so a
-        window shows the values belonging to the frames it displays.
+        window shows the values belonging to the frames it displays.  Its length
+        was checked where it came in.
         """
-        arr = self._var_array_override
-        if arr is None and seq.var_array is not None:
-            arr = seq.var_array
-        if arr is not None:
-            self._var_array = np.asarray(arr)
-        else:
-            self._var_array = None
+        self._var_array = (self._var_array_override
+                           if self._var_array_override is not None
+                           else seq.var_array)
 
         self._var_label = (
             self._var_label_override
@@ -4526,7 +4518,7 @@ class DiffusionCloudPanel(AnimationPanel):
         if self.show_bg_region:
             processing._draw_region_box(
                 ax,
-                self._bg_region if self._bg_region is not None else getattr(seq, "bg_region", None),
+                self._bg_region if self._bg_region is not None else getattr(self.scan, "bg_region", None),
                 self.bg_region_color, label="bg region",
             )
 
@@ -4940,10 +4932,12 @@ def plot_spectral_series(
         (line,) = ax.plot(x, y, color=colour, lw=lw, alpha=a)
         lines.append(line)
 
-        if peak_marker:
+        # A contrast is NaN where its reference had no light, and argmax would
+        # return the first of those; a line with no finite pixel has no peak.
+        if peak_marker and np.isfinite(y).any():
             # argmax is invariant to the additive offset, so the un-shifted
             # spectrum would give the same position.
-            x_peak = x[np.argmax(y)]
+            x_peak = x[np.nanargmax(y)]
             ax.axvline(
                 x_peak,
                 color=peak_marker_color,

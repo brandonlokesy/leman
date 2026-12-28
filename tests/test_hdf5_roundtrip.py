@@ -10,17 +10,20 @@ Reuses the synthetic CSV builder from test_loaders rather than forking a second
 copy of the export layout.
 """
 
+import textwrap
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pytest
 
-from leman import hdf5
+from leman import fitting, hdf5
 from leman.loaders import (
     ACSpectralSweep,
     ACTRPLSweep,
     DeviceGeometry,
     StackLayer,
+    SyntheticSpectralSweep,
 )
 
 from test_loaders import GATES, N_SWEEPS, PARAMS, make_spectral_csv
@@ -216,6 +219,45 @@ def test_raw_row_sweep_metadata_restored(tmp_path):
     assert np.allclose(back.sweep_axis, PARAMS["Galvo_X"])
 
 
+@pytest.mark.parametrize("sweep, axis_label", [
+    ("V_A", "V_A"), ("power", "Power (µW)"), ("index", "Sweep index")])
+def test_another_axis_is_not_labelled_with_the_recorded_one(scan, tmp_path, sweep,
+                                                            axis_label):
+    # The recorded label says E_F in mV/nm.  Beside volts or microwatts that is a
+    # wrong axis with nothing to show it.
+    out = scan.to_hdf5(tmp_path / "field.h5")
+    from_csv  = ACSpectralSweep(scan.path, spectra_type="PL", sweep=sweep, gates=GATES)
+    from_file = ACSpectralSweep(out, sweep=sweep)
+    assert from_file.sweep_axis_label == from_csv.sweep_axis_label == axis_label
+    assert np.allclose(from_file.sweep_axis, from_csv.sweep_axis)
+
+
+def test_a_recorded_unit_is_dropped_when_the_row_is_rescaled(tmp_path):
+    csv = tmp_path / "scan.csv"
+    make_spectral_csv(csv)
+    scan = ACSpectralSweep(str(csv), spectra_type="PL", sweep="power",
+                           sweep_label="Pump")
+    back = ACSpectralSweep(scan.to_hdf5(tmp_path / "power.h5"),
+                           curated_scales={"power": 0.303e9},
+                           curated_units={"power": "nW"})
+    # The label is still true of the row; the unit is not.
+    assert back.sweep_axis_label == "Pump (nW)"
+
+
+def test_volts_are_not_fitted_as_a_field_in_an_archive_read_against_a_voltage():
+    # The recorded unit passed the fit's own unit check, and volts gave 4.65 nm.
+    archive = DATA / "stark-shift" / "PL-dual-gate-sweep_26_05_15_14_03_18_iter_0.h5"
+    scan = ACSpectralSweep(archive, sweep="V_A")
+    assert scan.sweep_unit == ""
+    track = fitting.track_peak_energies(scan, method="fit", x_range=(1.30, 1.38))
+    with pytest.raises(ValueError, match="mV/nm"):
+        fitting.extract_dipole_lengths(track, index_ranges=[(0, scan.n_sweeps - 1)])
+    # Asked for the one dipole, the fit takes the field from the scan itself.
+    result = fitting.extract_dipole_length(scan, x_range=(1.30, 1.38), ef_range=(-75, 75))
+    assert np.array_equal(result.ef, scan.ef)
+    assert result.dipole_length == pytest.approx(0.47, abs=0.05)
+
+
 def test_argument_overrides_stored_spectra_type_with_a_warning(scan, tmp_path):
     scan.to_hdf5(tmp_path / "scan.h5")
     with pytest.warns(UserWarning, match="records spectra_type"):
@@ -407,7 +449,6 @@ def test_auxiliary_spectra_live_beside_the_signal(tmp_path):
     make_spectral_csv(csv)
     ref  = np.linspace(50.0, 60.0, 10)
     scan = ACSpectralSweep(str(csv), spectra_type="RC", reference=ref,
-                                 reference_scale=2.0,
                                  bg_spectrum=np.full(10, 2.0))
 
     with h5py.File(scan.to_hdf5(tmp_path / "rc.h5"), "r") as hf:
@@ -415,6 +456,16 @@ def test_auxiliary_spectra_live_beside_the_signal(tmp_path):
         assert "bg_spectrum" not in hf["metadata"]
         assert "reference"   not in hf["metadata"]
 
+
+def test_a_reference_carries_its_scale_in_the_archive(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    csv = tmp_path / "scan.csv"
+    make_spectral_csv(csv)
+    ref  = np.linspace(50.0, 60.0, 10)
+    scan = ACSpectralSweep(str(csv), spectra_type="RC", reference=ref,
+                                 reference_scale=2.0)
+
+    with h5py.File(scan.to_hdf5(tmp_path / "rc.h5"), "r") as hf:
         # The two scalars a contrast depends on hang off the array they qualify,
         # and the stored values already carry the scaling the name reports.
         stored = hf["auxiliary/reference"]
@@ -439,7 +490,19 @@ def test_reference_attrs_come_back_as_provenance(tmp_path):
     meta = hdf5.read_sweep(scan.to_hdf5(tmp_path / "rc.h5"))["metadata"]
     assert meta["contrast_mode"]   == "contrast"
     assert meta["reference_scale"] == 2.0
-    assert np.allclose(meta["reference"], ref * 2.0)
+    # Handed back as it was measured, so passing both on again applies the factor once.
+    assert np.allclose(meta["reference"], ref)
+
+
+def test_a_scaled_contrast_is_rebuilt_from_the_archive(tmp_path):
+    csv = tmp_path / "scan.csv"
+    make_spectral_csv(csv)
+    declared = dict(reference=np.linspace(50.0, 60.0, 10), reference_scale=2.0)
+    scan = ACSpectralSweep(str(csv), spectra_type="RC", **declared)
+    out  = scan.to_hdf5(tmp_path / "rc.h5")
+    kept = ACSpectralSweep(out).source_metadata
+    again = ACSpectralSweep(out, **{name: kept[name] for name in declared})
+    assert np.allclose(again.contrast, scan.contrast)
 
 
 def test_older_major_format_version_is_refused(scan, tmp_path):
@@ -456,6 +519,22 @@ def test_older_major_format_version_is_refused(scan, tmp_path):
         ACSpectralSweep(out)
 
 
+def test_a_failed_overwrite_leaves_the_archive_as_it_was(scan, tmp_path):
+    # The file being replaced may be the only copy of the measurement.
+    out = scan.to_hdf5(tmp_path / "scan.h5")
+    before = out.read_bytes()
+    with pytest.raises(ValueError):
+        scan.to_hdf5(out, overwrite=True, compression="gz")     # not a filter h5py has
+    assert out.read_bytes() == before
+    assert [f.name for f in tmp_path.glob("scan.h5*")] == ["scan.h5"]
+
+
+def test_a_failed_first_write_leaves_nothing_behind(scan, tmp_path):
+    with pytest.raises(ValueError):
+        scan.to_hdf5(tmp_path / "new.h5", compression="gz")
+    assert not list(tmp_path.glob("new.h5*"))
+
+
 def test_read_sweep_returns_the_payload_contract(scan, tmp_path):
     scan.to_hdf5(tmp_path / "scan.h5")
     payload = hdf5.read_sweep(tmp_path / "scan.h5")
@@ -465,3 +544,34 @@ def test_read_sweep_returns_the_payload_contract(scan, tmp_path):
     # axis_kind is how the loader rejects an .h5 of the wrong measured axis, the
     # way a header does for a CSV.
     assert payload["axis_kind"] == "wavelength"
+
+
+@pytest.mark.parametrize("options", [
+    {"reference_scale": 2.0},
+    {"reference_scale": 2.0, "bg_region_nm": (800.0, 802.0), "contrast": "ratio"},
+    {"bg_spectrum": np.full(10, 2.0), "cosmic_rays": {"sigma_threshold": 5.0}},
+    {"reference": 50.0 + np.arange(10 * N_SWEEPS).reshape(10, N_SWEEPS)},
+], ids=["scale", "scale and window", "measured background and repair",
+        "reference point by point"])
+def test_the_documented_recipe_rebuilds_the_contrast(tmp_path, options):
+    # Runs the code block of the page itself, so the page cannot fall behind.
+    page  = Path(__file__).parents[1] / "docs" / "api" / "hdf5.md"
+    block = page.read_text(encoding="utf-8").split("```python")[1].split("```")[0]
+    csv   = tmp_path / "scan.csv"
+    counts       = 100 + np.random.default_rng(0).normal(size=(10, N_SWEEPS))
+    counts[5, 1] = 5000.0                                 # a spike, for the repair
+    make_spectral_csv(csv, roi1=counts)
+    options = {"reference": np.linspace(50.0, 60.0, 10), **options}
+    if options["reference"].ndim == 2:
+        swept = tmp_path / "reference.csv"
+        make_spectral_csv(swept, roi1=options["reference"])
+        options["reference"] = ACSpectralSweep(str(swept), spectra_type="R")
+    scan  = ACSpectralSweep(str(csv), spectra_type="R", **options)
+    if "cosmic_rays" in options:
+        assert scan.cosmic_ray_mask[5, 1]
+    path  = Path(scan.to_hdf5(tmp_path / "scan.h5"))
+    names = {"ACSpectralSweep": ACSpectralSweep,
+             "SyntheticSpectralSweep": SyntheticSpectralSweep}
+    exec(textwrap.dedent(block).replace("scan.h5", path.as_posix()), names)
+    assert np.isfinite(scan.contrast).any()
+    assert np.allclose(names["again"].contrast, scan.contrast, equal_nan=True)

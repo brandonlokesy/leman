@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Accepted |
+| **Status** | Accepted · §5 amended by 0044 |
 | **Date** | 2026-08-21 |
 | **Audit** | — |
 

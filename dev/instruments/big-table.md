@@ -41,7 +41,9 @@ Still unknown, and no committed file can answer it:
   LabVIEW lineage, but the parameter row order is different and that is an
   expectation, not a finding.
 - **What columns 3 and 4 of a block are meant to be.** They are byte-identical in all
-  217 080 pairs across the two files. The AttoCube's third and fourth fields are two
+  217 080 pairs across the two files under `examples/data/big-table-spectral/`. In
+  `examples/data/2L-WSe2-PL/2L_WSe2_FieldSweep.csv` they are **not**: 335 707 of 336 340
+  pairs differ, by up to 5436 counts, so the second column carries data of its own there. The AttoCube's third and fourth fields are two
   CCD regions of interest, one of which is blank in every ordinary measurement; here
   the second is a copy rather than blank.
 - **Rows 10, 12, 13, 17 and 30.** Row 10 is zero in both files. The other four carry
@@ -112,7 +114,7 @@ enough — a 512-column frame is committed under `examples/data/exciton-diffusio
 
 ### The signal column is written twice
 
-The third and fourth fields of a block are byte-identical everywhere. Counts are
+The third and fourth fields of a block are byte-identical everywhere in those two files. Counts are
 integers on a pedestal of roughly 600: the Doping file spans 594 to 33 847 and the Ez
 file 589 to 17 722.
 

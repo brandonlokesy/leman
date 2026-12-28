@@ -17,6 +17,8 @@ from leman.fitting import (
     FitResult,
     classify_raman_layer,
     extract_fit_param_map,
+    find_extra_peaks,
+    fit_multi_lorentzian,
     fit_multi_voigt,
     fit_raman_modes,
     fit_voigt,
@@ -162,6 +164,26 @@ def test_fit_multi_voigt_auto_detects_peaks_without_p0():
     assert centers[1] == pytest.approx(75.0, abs=0.5)
 
 
+@pytest.mark.parametrize("fit", [fit_multi_lorentzian, fit_multi_voigt])
+def test_automatic_seeds_go_to_separate_peaks_not_to_noise_on_the_tallest(fit):
+    # A broad strong peak with counting noise carries many local maxima higher than the
+    # whole of the weaker peak beside it.
+    clean = lorentzian(X, 1000.0, 30.0, 12.0) + lorentzian(X, 250.0, 75.0, 6.0) + 50.0
+    y     = np.random.default_rng(0).poisson(clean).astype(float)
+    result = fit(X, y, n_peaks=2)
+    centers = sorted(v for k, v in result.params.items() if k.startswith("center_"))
+    assert centers == pytest.approx([30.0, 75.0], abs=0.5)
+
+
+@pytest.mark.parametrize("fit", [fit_multi_lorentzian, fit_multi_voigt])
+def test_the_detection_height_can_be_set(fit):
+    # 5% of the tall peak, so below the default threshold and found only when asked for.
+    y = lorentzian(X, 1000.0, 30.0, 4.0) + lorentzian(X, 50.0, 75.0, 4.0)
+    count = lambda r: sum(k.startswith("center_") for k in r.params)
+    assert count(fit(X, y)) == 1
+    assert count(fit(X, y, peak_kwargs={"height": 20.0})) == 2
+
+
 # ---------------------------------------------------------------------------
 # locate_residual_peak -- find an unmodelled peak's position from a fit's
 # own leftover residual, rather than guessing (e.g. from literature)
@@ -205,6 +227,74 @@ def test_locate_residual_peak_ignores_negative_residuals():
     )
     position, height = locate_residual_peak(fake_result, search_range=(40.0, 60.0))
     assert height <= 0
+
+
+# ---------------------------------------------------------------------------
+# find_extra_peaks -- refitting with one more component must be the same fit,
+# plus that component
+# ---------------------------------------------------------------------------
+
+
+# Coarser than X: these fits have a dozen parameters and are run more than once.
+X_EXTRA = np.linspace(0.0, 100.0, 250)
+
+
+def _two_seeded_peaks_and_one_between(slope=0.0):
+    """Peaks at 30 and 70, which _P0 seeds, and one at 50, which it does not."""
+    noise = np.random.default_rng(3).normal(0.0, 0.5, X_EXTRA.size)
+    return (multi_voigt(X_EXTRA, 900.0, 30.0, 4.0, 4.0, 300.0, 70.0, 4.0, 4.0,
+                        200.0, 50.0, 4.0, 4.0) + 20.0 + slope * X_EXTRA + noise)
+
+
+_P0     = [(900.0, 30.0, 4.0, 4.0), (10.0, 70.0, 4.0, 4.0)]
+_WINDOW = ([0.0, 25.0, 0.5, 0.5, 0.0, 66.0, 0.5, 0.5],
+           [np.inf, 40.0, 20.0, 20.0, np.inf, 74.0, 20.0, 20.0])
+
+
+def test_an_added_peak_does_not_release_the_others_from_their_windows():
+    # The second peak is held to 66-74 while the data has one at 62. Let go of, it moves
+    # there, and "the peak near 70" is then a different feature under the same name.
+    noise = np.random.default_rng(3).normal(0.0, 0.5, X_EXTRA.size)
+    y     = multi_voigt(X_EXTRA, 900.0, 30.0, 4.0, 4.0, 200.0, 62.0, 4.0, 4.0) + 20.0 + noise
+    base  = fit_multi_voigt(X_EXTRA, y, p0=_P0, bounds=_WINDOW)
+    found = find_extra_peaks(X_EXTRA, y, base, max_new=1)
+    lower, upper = found.bounds
+    names = list(found.params)
+    for i, name in enumerate(list(base.params)[:8]):
+        assert names[i] == name
+        assert (lower[i], upper[i]) == (_WINDOW[0][i], _WINDOW[1][i])
+        assert lower[i] <= found.params[name] <= upper[i]
+    assert found.params["center_2"] == pytest.approx(62.0, abs=0.5)
+    # The baseline comes last and stays free; it was not handed a peak's limits.
+    assert names[-1] == "offset" and (lower[-1], upper[-1]) == (-np.inf, np.inf)
+
+
+@pytest.mark.parametrize("baseline", ["none", "constant", "linear"])
+def test_an_added_peak_keeps_the_baseline_that_was_chosen(baseline):
+    y     = _two_seeded_peaks_and_one_between(slope=0.5 if baseline == "linear" else 0.0)
+    base  = fit_multi_voigt(X_EXTRA, y, p0=_P0, bounds=_WINDOW, baseline=baseline)
+    found = find_extra_peaks(X_EXTRA, y, base, max_new=1)
+    assert "center_2" in found.params
+    assert found.baseline == base.baseline == baseline
+    assert found.model == base.model
+
+
+def test_limits_given_as_two_numbers_reach_every_parameter():
+    y     = _two_seeded_peaks_and_one_between()
+    base  = fit_multi_voigt(X_EXTRA, y, p0=_P0, bounds=(0.0, np.inf))
+    found = find_extra_peaks(X_EXTRA, y, base, max_new=1)
+    assert [len(side) for side in base.bounds]  == [9, 9]
+    assert [len(side) for side in found.bounds] == [13, 13]
+    assert min(found.params.values()) >= 0.0
+
+
+def test_a_result_built_by_hand_can_still_be_extended():
+    y    = _two_seeded_peaks_and_one_between()
+    base = fit_multi_voigt(X_EXTRA, y, p0=_P0)
+    bare = FitResult(params=base.params, errors=base.errors, x_fit=base.x_fit,
+                     y_fit=base.y_fit, residuals=base.residuals,
+                     r_squared=base.r_squared, model=base.model)
+    assert "center_2" in find_extra_peaks(X_EXTRA, y, bare, max_new=1).params
 
 
 # ---------------------------------------------------------------------------
@@ -450,6 +540,13 @@ def test_extract_fit_param_map_missing_key_is_nan():
     arr = extract_fit_param_map(grid, "center", 2)
     assert arr[0, 0] == pytest.approx(9.0)
     assert np.isnan(arr[0, 1])
+
+
+def test_extract_fit_param_map_leaves_out_a_fit_that_did_not_converge():
+    grid = _results_grid([[{"center_0": 1.0}, {"center_0": 2.0}]])
+    grid[0, 1].converged = False
+    arr = extract_fit_param_map(grid, "center", 0)
+    assert arr[0, 0] == 1.0 and np.isnan(arr[0, 1])
 
 
 def test_extract_fit_param_map_only_label_masks_regardless_of_key_presence():

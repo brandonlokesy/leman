@@ -1,11 +1,16 @@
 # tests/test_multi_dipole.py
 """Tests for multi-dipole peak tracking and extraction."""
 
+import warnings
 from dataclasses import dataclass
 
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 
+from leman import plotting
 from leman.fitting import (
     AmplitudeScalingResult,
     AmplitudeScalingSegment,
@@ -371,12 +376,13 @@ class TestAllNanSigma:
         E   = -3e-4 * ef + 1.5 + rng.normal(0, 1e-4, 30)
         sig = np.full(30, np.nan)
 
-        slope, slope_err, intercept, intercept_err = _dipole_wls(ef, E, sig)
+        slope, slope_err, intercept, intercept_err, chi2 = _dipole_wls(ef, E, sig)
         assert np.isfinite(slope)
         assert np.isfinite(slope_err)
         assert slope_err > 0
         assert np.isfinite(intercept)
         assert np.isfinite(intercept_err)
+        assert np.isnan(chi2)             # nothing to compare the scatter with
 
     def test_bootstrap_all_nan_gives_finite_errors(self):
         rng_data = np.random.default_rng(42)
@@ -384,7 +390,7 @@ class TestAllNanSigma:
         E   = -3e-4 * ef + 1.5 + rng_data.normal(0, 1e-4, 30)
         sig = np.full(30, np.nan)
 
-        slope, slope_err, intercept, intercept_err = _dipole_bootstrap(
+        slope, slope_err, intercept, intercept_err, chi2 = _dipole_bootstrap(
             ef, E, sig, n_bootstrap=500, rng=np.random.default_rng(0),
         )
         assert np.isfinite(slope)
@@ -933,3 +939,165 @@ class TestCenterMode:
             track_multi_peak_energies(
                 scan, seeds=[1.71, 1.68], x_range=(1.60, 1.80),
                 center_mode="fixed", center_tol=0.004)
+
+
+@pytest.mark.parametrize("extract", [
+    extract_dipole_lengths, extract_energy_shift, extract_amplitude_scaling,
+])
+def test_only_the_two_line_fits_that_give_an_uncertainty_are_offered(extract):
+    # The third way of drawing the line that is taught beside these two, extreme lines
+    # through every error bar, has no solution once a point misses the line by more.
+    sweep = np.arange(1.0, 6.0)
+    track = PeakTrack(
+        sweep_values=sweep, sweep_label=r"$E_F$", sweep_unit="mV/nm",
+        peak_energies=1.5 + 1e-3 * sweep, peak_amplitudes=sweep, peak_errors=np.full(5, 1e-4),
+        converged=np.ones(5, bool), method="fit", peak_areas=sweep,
+    )
+    with pytest.raises(ValueError, match=r"'minmax'.*\('wls', 'bootstrap'\)"):
+        extract(track, index_ranges=[(0, 4)], fit_method="minmax")
+
+
+# ---------------------------------------------------------------------------
+# The uncertainty of a line, when the points scatter by more than their error bars
+# ---------------------------------------------------------------------------
+
+_EF    = np.linspace(-75.0, 75.0, 16)
+_SIGMA = 1e-4                                             # eV, on every peak energy
+
+
+def _line_track(scatter, sigma=_SIGMA, seed=0):
+    noise = np.random.default_rng(seed).normal(0.0, 1.0, _EF.size) * scatter
+    n     = _EF.size
+    return PeakTrack(
+        sweep_values=_EF, sweep_label=r"$E_F$", sweep_unit="mV/nm",
+        peak_energies=1.33 - 5e-4 * _EF + noise, peak_amplitudes=np.ones(n),
+        peak_errors=np.broadcast_to(np.asarray(sigma, float), (n,)).copy(),
+        converged=np.ones(n, bool), method="lorentzian+constant",
+    )
+
+
+def _segment(track, **kwargs):
+    return extract_dipole_lengths(track, index_ranges=[(0, _EF.size - 1)],
+                                  **kwargs).segments[0]
+
+
+_METHODS = [dict(fit_method="wls"),
+            dict(fit_method="bootstrap", n_bootstrap=400)]
+
+
+@pytest.mark.parametrize("method", _METHODS, ids=["wls", "bootstrap"])
+def test_the_quoted_uncertainty_is_the_spread_of_repeated_measurements(method):
+    # The definition of an error bar: repeat the measurement and see how far the answer
+    # moves. The points scatter five times further than the error bars they carry.
+    many   = 40 if method["fit_method"] == "bootstrap" else 400
+    if "n_bootstrap" in method:
+        method = dict(method, n_bootstrap=60, rng=np.random.default_rng(1))
+    fits   = [_segment(_line_track(5 * _SIGMA, seed=s), **method) for s in range(many)]
+    spread = np.std([f.dipole_length for f in fits])
+    quoted = np.sqrt(np.mean([f.dipole_length_err ** 2 for f in fits]))
+    assert quoted == pytest.approx(spread, rel=0.3)
+    assert np.mean([f.reduced_chi2 for f in fits]) == pytest.approx(25.0, rel=0.2)
+
+
+@pytest.mark.parametrize("scatter", [0.2, 1.0, 5.0])
+def test_the_uncertainty_is_the_default_one_of_a_weighted_fit(scatter):
+    # np.polyfit scales by the reduced chi-squared too, in both directions, and
+    # shares no code with curve_fit.
+    sigma = _SIGMA * np.linspace(0.5, 2.0, _EF.size)
+    track = _line_track(scatter * sigma, sigma)
+    coef, cov = np.polyfit(_EF, track.peak_energies, 1, w=1 / sigma, cov=True)
+    result = _segment(track)
+    assert result.slope         == pytest.approx(coef[0])
+    assert result.slope_err     == pytest.approx(np.sqrt(cov[0, 0]), rel=1e-4)
+    assert result.intercept_err == pytest.approx(np.sqrt(cov[1, 1]), rel=1e-4)
+
+
+@pytest.mark.filterwarnings("ignore:Covariance of the parameters")
+@pytest.mark.parametrize("method", _METHODS, ids=["wls", "bootstrap"])
+def test_two_points_give_a_slope_and_no_uncertainty(method):
+    result = extract_dipole_lengths(_line_track(_SIGMA), index_ranges=[(0, 1)],
+                                    **method).segments[0]
+    assert np.isfinite(result.dipole_length)
+    assert np.isnan([result.slope_err, result.intercept_err,
+                     result.dipole_length_err, result.reduced_chi2]).all()
+
+
+def test_the_length_itself_does_not_depend_on_the_scatter_rule():
+    track = _line_track(5 * _SIGMA)
+    slope = np.polyfit(_EF, track.peak_energies, 1)[0]    # equal weights here
+    assert _segment(track).dipole_length == pytest.approx(1000.0 * abs(slope))
+
+
+def test_points_without_an_error_bar_are_not_counted():
+    sigma     = np.full(_EF.size, _SIGMA)
+    sigma[3:] = np.nan                                    # three points, one to spare
+    track     = _line_track(_SIGMA, sigma)
+    track.peak_energies[5] += 0.03                        # far from the line
+    result    = _segment(track)
+    coef, cov = np.polyfit(_EF[:3], track.peak_energies[:3], 1, cov=True)
+    assert result.slope_err == pytest.approx(np.sqrt(cov[0, 0]), rel=1e-4)
+
+    # The count and R² are those of the three points behind the line.
+    assert np.flatnonzero(result.converged_mask).tolist() == [0, 1, 2]
+    left_over = track.peak_energies[:3] - np.polyval(coef, _EF[:3])
+    assert result.r_squared == pytest.approx(
+        1 - np.sum(left_over ** 2) / (3 * np.var(track.peak_energies[:3])))
+
+    # A view of nothing but points left out draws, without a line.
+    ax = plotting.plot_stark_shift(result, ef_range=(_EF[6], _EF[9]))[1]
+    assert all(line.get_xdata().size == 0 for line in ax.lines)
+    plt.close(ax.figure)
+
+
+
+def test_both_numbers_are_printed():
+    track = _line_track(5 * _SIGMA)
+    dipole = extract_dipole_lengths(track, index_ranges=[(0, _EF.size - 1)])
+    shift  = extract_energy_shift(track, index_ranges=[(0, _EF.size - 1)])
+    chi2   = f"{dipole.segments[0].reduced_chi2:.3g}"
+    assert f"Reduced χ²    : {chi2} (uncertainties ×" in repr(dipole.segments[0])
+    assert f"χ²ᵣ = {chi2}" in repr(dipole) and f"χ²ᵣ = {chi2}" in repr(shift)
+    assert f"χ²ᵣ={chi2}" in repr(shift.segments[0])
+    assert shift.segments[0].slope_err == dipole.segments[0].slope_err
+
+
+@pytest.mark.parametrize("method", _METHODS, ids=["wls", "bootstrap"])
+@pytest.mark.parametrize("bars", [[4], [4, 5]], ids=["one", "two"])
+def test_fewer_than_three_error_bars_do_not_choose_the_points(method, bars):
+    # A line passes through any two points: fitted alone, these two would give a slope of
+    # their own with R² = 1.
+    sigma       = np.full(_EF.size, np.nan)
+    sigma[bars] = _SIGMA
+    track       = _line_track(_SIGMA, sigma)
+    result   = _segment(track, **dict(method, rng=np.random.default_rng(0)))
+    coef, cov = np.polyfit(_EF, track.peak_energies, 1, cov=True)
+    assert result.slope     == pytest.approx(coef[0])
+    assert result.slope_err == pytest.approx(np.sqrt(cov[0, 0]), rel=0.15)
+    assert result.converged_mask.all()
+    assert np.isnan(result.reduced_chi2)
+
+
+def test_the_points_of_a_later_range_are_marked_where_they_are():
+    result = extract_dipole_lengths(_line_track(_SIGMA), index_ranges=[(5, 9)]).segments[0]
+    assert np.flatnonzero(result.converged_mask).tolist() == [5, 6, 7, 8, 9]
+
+
+def test_the_points_left_out_of_a_line_are_named():
+    sigma = np.full(_EF.size, _SIGMA)
+    sigma[[6, 7, 8, 10, 13]] = np.inf                     # 13 is outside the range
+    track = _line_track(_SIGMA, sigma)
+    track.peak_energies[4] = np.nan
+    expected = (r"5 of the 12 sweep points in range 0 were left out of the line fit\. "
+                r"No peak energy: 4 \(-35 mV/nm\)\. "
+                r"No error bar: 6 to 8 \(-15 to 5 mV/nm\), 10 \(25 mV/nm\)\. ")
+    for extract in (extract_dipole_lengths, extract_energy_shift):
+        with pytest.warns(UserWarning, match=expected) as caught:
+            extract(track, index_ranges=[(0, 11)])
+        assert [w.filename for w in caught] == [__file__]    # at the caller's line
+
+
+def test_a_line_through_every_point_says_nothing():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _segment(_line_track(_SIGMA))
+        _segment(_line_track(_SIGMA, np.nan))                # no error bars at all

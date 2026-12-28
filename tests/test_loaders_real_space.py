@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 
 from leman.loaders import (
+    ACSpectralSweep,
     ACImgSweep,
     _classify_csv,
     _resolve_frame,
@@ -140,6 +141,22 @@ def test_gap_in_frames_warns_and_does_not_close_up(tmp_path):
     # Nothing is dropped and nothing is invented; index 1 is iteration 2.
     assert scan.n_frames == 2
     assert np.allclose(scan.load_frame(1), 2.0)
+
+
+def test_a_sequence_that_does_not_start_at_zero_warns(tmp_path):
+    # The one gap with nothing below it to show for it, and the worst: every frame
+    # is shifted against a per-frame variable array.
+    for i in (1, 2, 3):
+        _frame(tmp_path, f"pl_iter_{i}.csv", i)
+    with pytest.warns(UserWarning, match=r"missing iteration\(s\) \[0\] between iter_0"):
+        scan = ACImgSweep(tmp_path, prefix="pl_")
+    assert np.allclose(scan.load_frame(0), 1.0)
+
+
+def test_a_long_gap_is_summarised(tmp_path):
+    _frame(tmp_path, "pl_iter_500.csv", 1)
+    with pytest.warns(UserWarning, match=r"9, …\] \(500 in all\)"):
+        ACImgSweep(tmp_path, prefix="pl_")
 
 
 def test_frames_without_iter_suffix_warn(tmp_path):
@@ -339,8 +356,7 @@ def test_load_frame_bg_raises_without_a_bg_region(tmp_path):
 
 
 def test_unrecognised_bg_stat_is_rejected_at_construction(tmp_path):
-    # _apply_bg_region falls through to the mean for anything but "median", so an
-    # unchecked typo would silently change the estimator.
+    # No frame is read until one is asked for, and a typo should not wait for that.
     with pytest.raises(ValueError, match="bg_stat 'mediam' is not recognised"):
         _pedestal_scan(tmp_path, bg_region=BG_REGION, bg_stat="mediam")
 
@@ -393,3 +409,38 @@ def test_spectral_companion_excluded_despite_iter_0_collision():
 
     assert REAL_SPECTRAL not in [f.name for f in scan.files]
     assert scan.n_frames == REAL_FRAMES
+
+
+# ---------------------------------------------------------------------------
+# The parameter table written beside a white-light sequence
+# ---------------------------------------------------------------------------
+
+WL_TABLES = [
+    DATA / "position-scan" / "wl" / "wl_26_06_26_10_11_42_iter_0.csv",
+    DATA / "position-xy-scan" / "wl" / "wl_26_06_30_16_56_00_iter_0.csv",
+]
+
+
+@pytest.mark.parametrize("table", WL_TABLES, ids=lambda p: p.parts[-3])
+def test_a_white_light_parameter_table_is_not_a_spectral_sweep(table):
+    # Its header is the spectral one and its columns hold something else: read by
+    # that header it gives 12 of 46 points, on an axis made of gate readings.
+    with pytest.raises(ValueError, match="parameter table") as excinfo:
+        ACSpectralSweep(table, spectra_type="R")
+    assert "PL export" in str(excinfo.value)      # where the settings also are
+    assert _classify_csv(table) == "parameter_table"
+
+
+@pytest.mark.parametrize("table", WL_TABLES, ids=lambda p: p.parts[-3])
+def test_a_parameter_table_beside_its_frames_is_not_worth_a_warning(table):
+    # Every white-light acquisition writes one, so it is as expected as an export.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        ACImgSweep(table.parent, prefix="wl_")
+
+
+def test_genuine_exports_are_still_spectral():
+    exports = [f for f in DATA.rglob("*.csv")
+               if f not in WL_TABLES and f.open().readline().startswith("Parameters")]
+    assert len(exports) > 5
+    assert {_classify_csv(f) for f in exports} <= {"spectral", "temporal"}

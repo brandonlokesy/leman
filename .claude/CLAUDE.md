@@ -207,7 +207,8 @@ private helper from a public docstring.
 ## Guardrails
 
 - Never run `reference/registry.py` — it downloads from Zenodo and mediaTUM FTP.
-- Don't commit `.h5` files (gitignored); don't regenerate `examples/data/`. That data
+- Don't commit `.h5` files (the one under `examples/data/stark-shift/` is committed for
+  the round-trip example); don't regenerate `examples/data/`. That data
   lives in the repo deliberately, to reproduce the example notebooks.
 - Don't touch `site/` (mkdocs build output).
 
@@ -339,7 +340,7 @@ keyword in the index there. Don't re-litigate, and don't "helpfully" restore.
   that rows 12 and 13 are swapped either. And don't put a unit on the
   gate-current rows — the blank one is a statement of ignorance. 0039.
 - Don't give `BTSpectralSweep` a `roi=`, and don't drop its fourth block
-  field silently. The two signal columns are identical in every file seen and what
+  field silently. The two signal columns are identical in most files seen and what
   the second is *for* is unknown, so one is read and a disagreement warns — that
   disagreement is the evidence that would settle it. Don't promote the warning to
   a refusal.
@@ -361,6 +362,16 @@ keyword in the index there. Don't re-litigate, and don't "helpfully" restore.
   gap's midpoint, or detect the info bar by an edge at row 2002 or by the scale
   bar's exact extent — the overlay is translucent and a sample name can join the
   bar. The bar is recognised by its `X:`.
+- Don't let `bg_spectrum=` be combined with a `reference_scale=` other than 1, and don't
+  scale a measured background to another exposure. The background changes with exposure by
+  an amount no file records, and the factor may stand for light power instead.
+  `bg_region_*` reads each spectrum's own background, so it is the route. 0049.
+- Don't put `absolute_sigma=True` back into the line fits, or floor their uncertainty at
+  what the error bars give. 0051.
+- Don't judge a sweep that turns back by its median step, or by its steps alone: with
+  repeated settings or fine steps those are meter noise. 0052, 0053.
+- Don't turn the light-power warning of a contrast into a refusal, and don't apply the
+  ratio it reports. 0050.
 - Don't install `examples/data` with the package. Shipped data lives in
   `src/leman/data/` and is listed under `package-data`; the micrograph masks are
   rebuilt by `dev/build_micrograph_masks.py`, never edited by hand.
@@ -369,43 +380,39 @@ keyword in the index there. Don't re-litigate, and don't "helpfully" restore.
 
 Full detail and fix sketches: `dev/defects.md`.
 
-**Deferred by explicit decision — leave alone:** `diffusion._binary_area` has a wrong
-MATLAB `bwarea` weight table (diagonal pairs 0.5, should be 0.75; 3-pixel patterns
-0.75, should be 0.875), biasing cloud areas low. Parked pending a decision on whether
-bwarea semantics are wanted at all.
+**Deferred by explicit decision — leave alone:** `diffusion._binary_area` does not use
+MATLAB's `bwarea` weights. What it returns is a plain pixel count, low only where a
+region touches the frame edge; `bwarea` would add about 0.5%. Parked pending a decision
+on whether bwarea semantics are wanted at all (**A4**).
 
 **Open:**
 
-- **TRPL lifetimes are fitted against a misaligned model.** `build_irf_kernel` puts
-  the IRF peak at `ceil(window_before/dt)`; `convolve1d` reads zero delay at
-  `len(weights)//2`. At the default 0.3/2.0 ns windows every model curve is 0.852 ns
-  early. Nothing tests this path. **A24** — fix before trusting any `tau_rise` or
-  `tau_decay`, and correct `_build_lifetime_dictionary`'s docstring, which claims the
-  opposite, in the same change.
+- **The numbered audit findings A55–A69, A75, A76 and C12.** Read the entry before touching a
+  function it names; several describe a value that looks right and is not. **A22**
+  and A55–A63 wait for a decision, so don't fix those in passing.
+- **The TRPL lifetime fit has no offset term and no agreed `alpha`.** The model is lined
+  up with the instrument response (**A24**), but a flat background still goes into the
+  longest lifetimes, and the default `t_range` and `tau_range` contradict each other
+  (**E23**). These are physics calls; don't pick a default.
 - `plot_diffusion_cloud` has ~30 parameters and returns `result` instead of its artists
   — the standing counter-example to *parameters earn their place*. New code must not
   copy it. (Its double-subtraction of the background is fixed; see **A5**.)
-- README's `print(scan)` output was updated from `AttoCubePLScan` to
-  `ACSpectralSweep`. (`plot_pl_map` is no longer mentioned there, `bg_region=` on
-  `fit_scan_peak` and `extract_dipole_length` went with **C2**, and `__init__.py`'s
-  quick start is fixed.)
 - `plot_current` is still named for the gate-sweep era, as are `plot_spectrum`'s
   hand-rolled `E_F` legend default and `SpectrumLinePanel`'s
   `sweep_attr`/`sweep_label`/`sweep_unit`. **Do the `plot_current` rename first** — two
   breaking changes to that one function are owed, so land them together. The panel's
   `color=` joins that same bundle, so don't spend a separate break on it.
   See `dev/plan-E12.md`.
-- **Almost every `stacklevel` in `loaders.py` is unverified** — 15 `warnings.warn`
-  calls, **three** chains now confirmed wrong, and only the Jacobian one pinned by a
+- **Almost every `stacklevel` in `loaders.py` is unverified** — 22 `warnings.warn`
+  calls, **five** chains confirmed wrong, and only the Jacobian one pinned by a
   test (and pinned loosely, so the pass is not pre-empted). A wrong value also
   *suppresses repeats*, so it is a diagnostics failure rather than a cosmetic one.
   Its own pass, not a character changed while passing through. **Trace by measuring,
   not by reading `def` lines.** Where a refactor moves a `warnings.warn` to a new
   depth, thread `stacklevel` through as a parameter and pass the value that keeps it
   pointing where it pointed — preserve the bug, do not quietly fix it here.
-- `DiffusionCloudPanel` accepts a `var_array` shorter than the animation and raises
-  partway through rendering, and analyses every frame regardless of how many are being
-  shown. Both want `diffusion`'s first tests, which do not exist yet.
+- `DiffusionCloudPanel` analyses every frame regardless of how many are being shown
+  (**E19**).
 
 ## Working style
 

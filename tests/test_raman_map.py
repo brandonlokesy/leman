@@ -8,9 +8,15 @@ files here cover shuffled row order (RamanMap indexes by each row's own
 position, which the row count alone cannot detect.
 """
 
+import matplotlib
+matplotlib.use("Agg", force=True)      # headless: render without a display
+
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+from matplotlib.backend_bases import MouseEvent
 
+from leman import plotting
 from leman.loaders import RamanMap
 
 from _paths import DATA
@@ -190,3 +196,46 @@ def test_nearest_index_on_the_real_map():
     m = RamanMap(MAP_PATH)
     assert m.nearest_index(0.11, 2.18) == (9, 1)
     assert m.nearest_index(-10.7, 14.8) == (0, 7)
+
+
+# ---------------------------------------------------------------------------
+# extent
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("real", [False, True])
+def test_a_point_read_off_the_plot_is_the_pixel_drawn_there(tmp_path, real):
+    # The whole chain: draw the map with its extent, take positions across the axes,
+    # and compare the pixel matplotlib shows there with the one nearest_index names.
+    if real:
+        m = RamanMap(MAP_PATH)
+    else:
+        _write_map(tmp_path / "map.txt", XS, YS, SHIFT, _counts_fn)
+        m = RamanMap(tmp_path / "map.txt")
+    pixel = np.arange(m.n_y * m.n_x).reshape(m.n_y, m.n_x)        # row iy, column ix
+    plot  = plotting.plot_image(pixel, extent=m.extent, origin="lower")
+    plot.fig.canvas.draw()
+
+    left, right, bottom, top = m.extent
+    # Across one map pixel.  Not right up to its edges: a cursor position is a whole
+    # number of screen pixels, of which a map pixel spans about thirty.
+    offsets = np.array([0.1, 0.5, 0.9])
+    for x in left + (np.arange(m.n_x)[:, None] + offsets).ravel() * (right - left) / m.n_x:
+        for y in bottom + (np.arange(m.n_y)[:, None] + offsets).ravel() * (top - bottom) / m.n_y:
+            # What matplotlib reports under the cursor, rather than arithmetic
+            # repeated from the property being tested.
+            cursor = MouseEvent("motion_notify_event", plot.fig.canvas,
+                                *plot.ax.transData.transform((x, y)))
+            ix, iy = m.nearest_index(x, y)
+            assert plot.im.get_cursor_data(cursor) == pixel[iy, ix]
+    plt.close("all")
+
+
+@pytest.mark.parametrize("xs, ys, expected", [
+    (XS,         YS,         (-0.5, 2.5, -0.5, 1.5)),
+    ([3.0],      [0.0, 2.0], (2.0, 4.0, -1.0, 3.0)),      # a line scan: square pixels
+    ([3.0],      [1.0],      (2.5, 3.5, 0.5, 1.5)),
+])
+def test_extent_is_half_a_step_beyond_the_outer_positions(tmp_path, xs, ys, expected):
+    _write_map(tmp_path / "map.txt", xs, ys, SHIFT, _counts_fn)
+    assert RamanMap(tmp_path / "map.txt").extent == pytest.approx(expected)

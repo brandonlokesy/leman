@@ -194,8 +194,7 @@ new public function, no new engine. That is the shape to copy. For contrast, `pl
 
 **Anything nothing reaches gets deleted, not documented.** A dead parameter with a
 docstring entry is worse than no parameter, because it reads as supported. See the whole
-*dead parameters* section of the audit, and `fitting.voigt_approx`, which is implemented
-and reachable from no `fit_*` function. Status is alpha, pre-adoption: deletion is free
+*dead parameters* section of the audit. Status is alpha, pre-adoption: deletion is free
 here in a way it will not be later. Take it while it is.
 
 ### This is not a licence to write the terse version

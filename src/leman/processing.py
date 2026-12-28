@@ -11,7 +11,8 @@ from __future__ import annotations
 import warnings
 
 import numpy as np
-from scipy.ndimage import median_filter
+from scipy.integrate import trapezoid
+from scipy.ndimage import maximum_filter, median_filter
 from scipy.signal import savgol_filter
 import matplotlib.patches as patches
 
@@ -35,10 +36,13 @@ def normalise_peak(spectra: np.ndarray, axis: int = 0) -> np.ndarray:
     Returns
     -------
     np.ndarray
-        Normalised spectra. Sweeps with zero max are left as-is.
+        Normalised spectra. Sweeps with zero max are left as-is. ``NaN`` pixels
+        stay ``NaN`` and do not affect the rest of their spectrum.
     """
     spectra = np.asarray(spectra, float)
-    peak = spectra.max(axis=axis, keepdims=True)
+    # fmax/fmin return the other operand when one is NaN, so the reduction skips
+    # missing pixels, and an all-NaN sweep stays NaN without a warning.
+    peak = np.fmax.reduce(spectra, axis=axis, keepdims=True)
     peak[peak == 0] = 1.0
     return spectra / peak
 
@@ -62,10 +66,12 @@ def normalise_minmax(spectra: np.ndarray, axis: int = 0) -> np.ndarray:
     -------
     np.ndarray
         Normalised spectra. Sweeps with zero range (max == min) are left as-is.
+        ``NaN`` pixels stay ``NaN`` and do not affect the rest of their spectrum.
     """
     spectra = np.asarray(spectra, float)
-    lo = spectra.min(axis=axis, keepdims=True)
-    span = spectra.max(axis=axis, keepdims=True) - lo
+    # fmin/fmax skip NaN; see normalise_peak.
+    lo = np.fmin.reduce(spectra, axis=axis, keepdims=True)
+    span = np.fmax.reduce(spectra, axis=axis, keepdims=True) - lo
     span[span == 0] = 1.0
     return (spectra - lo) / span
 
@@ -82,17 +88,26 @@ def normalise_area(
     ----------
     spectra : np.ndarray, shape (n_pixels, n_sweeps) or (n_pixels,)
     x : np.ndarray, shape (n_pixels,), optional
-        x-axis values. Used for trapezoidal integration if provided;
-        otherwise a rectangular sum is used.
+        x-axis values, ascending or descending. Used for trapezoidal integration
+        if provided; otherwise a rectangular sum is used.
     axis : int
         Pixel axis.
 
     Returns
     -------
     np.ndarray
+        Each spectrum over its own area, so the result integrates to 1. A spectrum
+        whose area is zero is returned as it came, and one holding a ``NaN`` comes
+        back all ``NaN``: its area is not known.
     """
     spectra = np.asarray(spectra, float)
-    area    = np.trapz(spectra, x=x, axis=axis) if x is not None else spectra.sum(axis=axis)
+    if x is None:
+        area = spectra.sum(axis=axis)
+    else:
+        # Along a descending axis every step is negative and so is the integral of a
+        # positive spectrum; dividing by that would turn the spectrum upside down.
+        x    = np.asarray(x, float)
+        area = trapezoid(spectra, x=x, axis=axis) * np.sign(x[-1] - x[0])
     area    = np.where(area == 0, 1.0, area)
     return spectra / np.expand_dims(area, axis)
 
@@ -140,8 +155,8 @@ def subtract_spectrum(
 
     The counterpart of :func:`subtract_background`, which removes a scalar
     estimated from a window of the same spectrum.  Here the background is a
-    measured spectrum of its own — a dark frame, a stray-light or substrate
-    reference — so it removes wavelength-dependent structure that a flat offset
+    measured spectrum of its own — a dark frame, or stray light — so it
+    removes wavelength-dependent structure that a flat offset
     cannot.  Applies equally to PL and reflectance.
 
     Parameters
@@ -330,14 +345,40 @@ def smooth_median(spectra: np.ndarray, kernel: int = 3) -> np.ndarray:
     Parameters
     ----------
     spectra : np.ndarray
+        ``NaN`` marks a missing value.  It stays ``NaN``, and is left out of the
+        medians around it.
     kernel : int
         Filter kernel size.
 
     Returns
     -------
     np.ndarray
+
+    Notes
+    -----
+    Every value with a missing one inside its window takes a copy of that window,
+    ``kernel**2`` values on a map.  A map of 1340 × 300 with a fifth of its rows
+    missing here and there needs about 170 MB at ``kernel=5``, and five times that for
+    1500 sweep points.
     """
-    return median_filter(spectra, size=kernel, mode="mirror")
+    missing = np.isnan(spectra)
+    if not missing.any():
+        return median_filter(spectra, size=kernel, mode="mirror")
+
+    # median_filter sorts each window, and NaN has no place in an order, so a window
+    # holding one gives a wrong value.  Filter with the gaps set to zero, which is right
+    # wherever the window holds none; `redo` marks the present cells where it holds one.
+    result = median_filter(np.where(missing, 0.0, spectra), size=kernel, mode="mirror")
+    redo   = maximum_filter(missing, size=kernel, mode="mirror") & ~missing
+
+    # windows[i, j] is the (kernel, kernel) patch around cell (i, j), with the edges
+    # mirrored as above.  windows[redo] is (n_redo, kernel, kernel): one median each.
+    before  = kernel // 2
+    padded  = np.pad(spectra, (before, kernel - 1 - before), mode="reflect")
+    windows = np.lib.stride_tricks.sliding_window_view(padded, (kernel,) * spectra.ndim)
+    result[redo]    = np.nanmedian(windows[redo].reshape(-1, kernel ** spectra.ndim), axis=1)
+    result[missing] = np.nan
+    return result
 
 
 def smooth_savgol(
@@ -694,9 +735,60 @@ def _draw_region_box(ax, region, color, label=None, lw=1.2, ls="-"):
     ax.add_patch(rect)
     return rect
 
+def _per_frame(values, n_frames: int, what: str) -> np.ndarray:
+    """
+    *values* as an array, refused unless it holds one value for each frame.
+
+    Frames and their values are paired by position alone, so a wrong length is the
+    only sign that they belong to different acquisitions.
+    """
+    values = np.asarray(values)
+    if values.shape != (n_frames,):
+        raise ValueError(
+            f"{what} needs one value per frame, so shape ({n_frames},) for these "
+            f"{n_frames} frames; got shape {values.shape}."
+        )
+    return values
+
+
+# Statistics _apply_bg_region can estimate a pedestal with.
+_BG_STATS = {"median": np.median, "mean": np.mean}
+
+
+def _check_bg_stat(stat: str) -> None:
+    """Refuse a *bg_stat* that is not one of ``_BG_STATS``."""
+    if stat not in _BG_STATS:
+        raise ValueError(
+            f"bg_stat {stat!r} is not recognised. "
+            f"Choose from: {list(_BG_STATS)}."
+        )
+
+
 def _apply_bg_region(img: np.ndarray, region, stat: str = "median") -> np.ndarray:
-    stat_fn = np.median if stat == "median" else np.mean
-    return img - stat_fn(img[region])
+    """
+    Subtract from *img* the *stat* of its *region*, a ``(rows, columns)`` pair of
+    slices that has to lie inside it.
+
+    Everything refused here is something NumPy accepts and answers wrongly: a pair of
+    tuples picks single pixels, a slice past the edge is shortened, and one wholly
+    outside is empty, whose median is NaN.
+    """
+    _check_bg_stat(stat)
+    if not (isinstance(region, (tuple, list)) and len(region) == 2
+            and all(isinstance(s, slice) for s in region)):
+        raise ValueError(
+            f"bg_region must be two slices, (rows, columns); got {region!r}. "
+            f"Write it as bg_region=(slice(row0, row1), slice(col0, col1))."
+        )
+    patch = img[tuple(region)]
+    outside = any((s.stop or 0) > size or (s.start or 0) < -size
+                  for s, size in zip(region, img.shape))
+    if outside or patch.size == 0:
+        raise ValueError(
+            f"bg_region={region!r} does not lie inside an image of "
+            f"{img.shape[0]} rows x {img.shape[1]} columns."
+        )
+    return img - _BG_STATS[stat](patch)
 
 def _fill_flagged(working: np.ndarray, cr_mask: np.ndarray, median_window: int) -> np.ndarray:
     """

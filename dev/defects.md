@@ -46,8 +46,9 @@ with E14; **A10 and A7 fixed 2026-08-07**; **A9 and B1 both fixed 2026-08-10**, 
 closes the `ACImgSweep` pass; **A19–A21 fixed 2026-08-17/18** on
 `fix/nest-level-separation`; **A23 fixed 2026-08-18**; **A25 and A29 fixed
 2026-08-25**, the two Raman-loader entries, taken as two changes.
-**A18** and **A22** are the live bugs left in this section, joined by **A24** and
-**A26–A28** from the PR #19 review.)*
+**A26** was fixed in `dba1491`. **A18**, **A24**, **A27**, **A32–A54**, **A70–A74** and **A77** were **fixed
+2026-12-27/28** on `fix/claude-oneshots`. **A22**, **A28**, **A31**, **A55–A69**, **A75** and
+**A76** are open.)*
 
 **A1. `processing.remove_cosmic_rays` cannot be called at all.** **[FIXED — 2026-07-28, e77fabf]**
 `remove_cosmic_rays`'s replacement loop referenced `cosmic_mask`, which was never defined — the
@@ -178,6 +179,11 @@ cloud area is biased low, systematically.
 *Deferred by decision* — pending a call on whether `bwarea` semantics are wanted at
 all, or a plain pixel count would do. Do not fix unprompted.
 
+*Correction 2026-12-27, measured.* "Biased low, systematically" is not what the code does.
+Summed over a whole mask the present weights return exactly the plain pixel count for any
+region clear of the frame edge, and read low only where a region touches the border. True
+`bwarea` would add about 0.5% on the committed clouds. Still deferred.
+
 **A5. `plot_diffusion_cloud` can subtract the background twice.**
 **[FIXED — 2026-08-07, `640a108`]** **[verified by running]**
 `plot_diffusion_cloud` pulls `image.img` — which is *already* background-subtracted when
@@ -212,6 +218,12 @@ the computed and the precomputed-`result` paths.
 Still open on the same function: **E11** — ~30 parameters and a `result` return instead
 of its artists. **A18** and **E19** are the two `DiffusionCloudPanel` items, and both now
 have a test file to grow into.
+
+*Correction 2026-12-27.* The double subtraction was harmless. The region's statistic is zero
+after the first pass, so a second pass subtracts zero (measured: 1e-14 counts), and the
+tests named above cannot fail on the code they were written against. Passing the object
+through was still right, but reading `img_raw` to avoid a second subtraction is what makes
+the loader's own `bg_region=` disappear: **A40**.
 
 **A6. Zero-filled blocks were loaded as real sweep points.** **[FIXED — 2026-07-30]**
 **[verified against the real file]** Found only once a reflectance export existed to
@@ -546,6 +558,9 @@ through `_sweep_selector` inherits it and needs one more again:
 `_select_sweep_point` itself. That site is listed here rather than fixed locally — correcting
 one chain by hand while the shared `depth=` stays wrong would just move the defect.
 
+*Count updated 2026-12-27:* there are now 22 `warnings.warn` calls in `loaders.py`, and five
+chains are confirmed wrong.
+
 **A12. `_order_by_iter` could not see duplicate iteration indices.**
 **[FIXED — 2026-08-07]** **[verified by running]** The gap check,
 `set(range(seen[0], seen[-1] + 1)) - set(seen)`, is silent on duplicates by
@@ -868,7 +883,7 @@ Not closed: `SingleSpectrum` still has no `energy_spectra_pre_jacobian` and no r
 rung (it takes no `cosmic_rays=`, deliberately). Nothing reaches the former.
 
 **A18. `DiffusionCloudPanel` never checks `var_array` against the frame count, so a short
-one crashes mid-animation.** `_resolve_var` (`DiffusionCloudPanel._resolve_var`) does
+one crashes mid-animation.** **[FIXED — 2026-12-27, with A43]** `_resolve_var` (`DiffusionCloudPanel._resolve_var`) does
 `np.asarray(arr)[:n_frames]`, which truncates a *long* array silently and accepts a
 *short* one without comment. `_frame_title` then indexes `self._var_array[frame]`, so an
 array shorter than the animation raises `IndexError` partway through rendering — after
@@ -883,6 +898,10 @@ scope — refuse a length that is neither `n_frames` nor longer, naming both num
 array is a legitimate truncation (a windowed or `min()`-limited animation), so that case
 stays silent; only "too short to finish" is an error. Cheap to pin: `diffusion` has no
 tests at all today, so this wants the first one.
+
+*Correction 2026-12-27.* The truncation described above is gone: `_resolve_var` no longer
+slices to a frame count. The missing length check is still missing, and it is not only a
+crash: a wrong-length array labels frames with values that belong to others. **A43**.
 
 **A19. A measured nest axis could not be resolved at all, in either orientation.**
 **[FIXED — 2026-08-17]** **[verified against real data]** Reported 2026-08-14 from the
@@ -1116,6 +1135,14 @@ CLAUDE.md says not to add until a committed file does. This entry is the evidenc
 when one appears. Until then the exposure is documented in `_axis_driven`'s docstring: a
 held row is recognised only while its scatter is directionless.
 
+*Correction 2026-12-27.* "Pure jitter is unaffected" does not hold for a gate at 0 V, where
+the tolerance is relative to a reading that is itself only scatter. In 9 of the 10 committed
+AttoCube files a grounded gate counts as driven and `gate_mode` reports a dual-gate
+measurement. No computed value changes; the report and a `carrier_density` warning do. So
+the files this entry was waiting for exist. Largest scatter 24 µV, smallest real step
+0.25 V (AttoCube) and 66 mV (BigTable), which leaves room for a floor near 0.1 mV of total
+travel. Reopens `0018` and `0019`, so it waits for a decision.
+
 **A23. A cosmic ray wider than half the median window survived its own repair.**
 **[FIXED — 2026-08-18]** **[verified against real data]** Found 2026-08-18 from
 `examples/example_1L_WSe2.ipynb`, where a spike at 748 nm stayed visible on the spectral
@@ -1180,7 +1207,7 @@ warning asserted absent. 729 tests pass.
 
 
 **A24. `build_irf_kernel` and `_build_lifetime_dictionary` disagree about where zero
-delay is.** **[verified by running]**
+delay is.** **[FIXED — 2026-12-27]** **[verified by running]**
 `build_irf_kernel` places the instrument-response peak at index
 `ceil(window_before/dt)` of the kernel it returns. `scipy.ndimage.convolve1d` always
 treats index `len(weights)//2` as zero delay. The two coincide only when *window_before*
@@ -1203,6 +1230,16 @@ spurious time shift, which matters because that shift would otherwise be degener
 (and bias) the fitted lifetimes themselves" — so it has to be corrected with the code. No
 test reaches `build_irf_kernel`, `fit_sparse_lifetime` or `fit_scan_lifetime`, which is
 why this survived.
+
+*Fixed* with the kernel's highest sample as zero delay, and with the exponentials evaluated
+past both ends of the window: `convolve1d` was also padding with zeros there, which bent
+each column down near the right edge. Known decays of 0.1, 0.5 and 1.0 ns seen through the
+measured IRF come back as 0.102, 0.506 and 1.032 at `alpha=1e-3`; before, 0.589, 4.539 and
+4.756. On the committed sweep at the notebook's settings the decay times go from
+1.41 / 1.66 / 1.04 ns to 0.25 / 0.21 / 0.19 ns and **no rise component is found**, where
+the notebook reports rises of 0.04–0.14 ns; `right1` and `right2` go from 0.135 and 0.156 ns
+to 0.040 and 0.028 ns. Its rise-versus-distance section rests on the old numbers. What the
+model still lacks (an offset term, a scale for `alpha`) is recorded separately.
 
 **A25. `RamanMap` can plot uninitialised memory as data.**
 **[FIXED — 2026-08-25]** **[verified by running]**
@@ -1262,8 +1299,12 @@ shoulder's amplitude seed while `_bounds` sets that amplitude's lower limit to `
 skipping — and it happens in a pixel-by-pixel map loop, where one weak pixel ends the
 whole run.
 
+**[FIXED — `dba1491`]** The seed is clamped to its own lower bound. Marked here on
+2026-12-27; the fix landed without this entry being updated.
+
 **A27. `NormalizedSpectrumPanel` smooths by default, and `animate_wl_pl_spectra_grid`
-cannot turn it off.**
+cannot turn it off.** **[FIXED — 2026-12-27]** by the default: `smooth_window=None`. The
+grid function still has no `spectrum_style` door and still returns no panels.
 The panel defaults `smooth_window=11`, so Savitzky-Golay smoothing runs unless a caller
 sets it to `None`. `animate_wl_pl_spectra_grid` constructs the panel itself and exposes no
 `spectrum_style` door, so through that entry point every spectrum in the animation is
@@ -1373,10 +1414,9 @@ Documented on the `Returns` block, which now says non-finite cells are masked an
 part in the colour limits or in `rescale_img`'s range — the caller-facing half of the
 same fact `plot_image` states on its `img` parameter.
 
-*Not addressed, and adjacent:* `smooth_median` still spreads a non-finite cell across its
-footprint, so `median_kernel > 1` on a block holding a guarded column widens that column
-by the kernel. Whether the median filter should skip non-finite pixels is its own
-question, in `processing`, not in the plotting call.
+*Not addressed here, and adjacent:* `smooth_median` spread a non-finite cell across its
+footprint, so `median_kernel > 1` on a block holding a guarded column widened that column
+by the kernel. Fixed in `processing` as **A72**.
 
 **A31. `fit_scan_peak` can return a peak 18 eV wide, and nothing it reports says so.**
 — *open, reported 2026-08-31*
@@ -1424,6 +1464,392 @@ part of the fix.
 widths on an axis labelled "FWHM (meV)". That panel was removed rather than repaired —
 the sample has several overlapping features and a single-peak fit is the wrong tool for
 it, which the notebook now says instead of demonstrating.
+
+*Correction 2026-12-27.* There is a returned value that tells: `errors["fwhm"] / fwhm > 0.3`
+flags every bad point and no good one. There are 8 such points, not 6. Forwarding `bounds=`
+is not enough by itself either, because the bad fits then finish on the bound instead of
+running away, so it needs a warning when a parameter ends on one.
+
+### Opened 2026-12-27 by the full audit
+
+A read of the whole package by independent auditors, each finding then handed to a
+second reader whose task was to disprove it. What survived is below. Severity is written
+**S1** wrong data and no error · **S2** crash or data loss in ordinary use · **S3** edge
+case only · **S4** misleading label, message or doc · **S5** quality.
+
+**A32. The background is subtracted from the sample and not from the reference.**
+**[FIXED — 2026-12-27]** **S1** **[verified by running]** `_SpectralSweep._build_correction_ladder`. A contrast is a
+ratio, so a pedestal left in one of its two terms changes the answer rather than shifting
+it. On the committed pair in `examples/data/reflectance-contrast` the median contrast over
+690–760 nm is −0.275; with the same background taken off both spectra it is +0.380.
+`test_bg_spectrum_subtracted_before_contrast` pins the wrong behaviour. Passing `bg_region_*`
+together with `bg_spectrum` also removes the pedestal twice, because the window mean is
+measured before `bg_spectrum` has been taken off.
+*Fix:* `bg_spectrum` first, then the window mean of what remains, applied to the sample
+and to a copy of the reference, as `k·(R − B)`. Decision and the archive's side of it:
+`dev/decisions/0043`.
+
+**A33. A white-light companion table loads as a spectral sweep.**
+**[FIXED — 2026-12-27]** **S1** **[verified by running]** `ACSpectralSweep`, `converters._classify_csv`. The
+`wl/wl_*_iter_0.csv` file beside a real-space image folder has the four-column header, but
+its first quarter of columns holds one parameter snapshot per point, the second quarter is
+zero and the last two are blank. The two committed files load as 12 of 46 and 14 of 57
+points, on a meaningless wavelength axis, and the converter archives them.
+*Fix:* refuse when the last two column groups are blank **and** the decoded axis is not
+positive and increasing. Of the 13 committed spectral-layout files that hits these two.
+
+**A34. A fractional index is truncated.**
+**[FIXED — 2026-12-27]** **S3** **[verified by running]**
+`_positional_index` calls `int(index)`, so `get_spectrum_by_index(-2.5)` returns a
+spectrum. `0012` already refuses this for `plot_spectrum`. *Fix:* `operator.index`.
+
+**A35. `SyntheticSpectralSweep(energy=…)` re-orders the spectra but not a bare reference.**
+**[FIXED — 2026-12-27]** **S1, synthetic data only.** The `energy=` route sorts the spectra onto a
+wavelength axis and leaves a bare `reference=` or `bg_spectrum=` array in the order it
+arrived. *Fix:* apply the same order to both.
+
+**A36. Reopening an archive with another `sweep=` keeps the old label and unit.**
+**[FIXED — 2026-12-27]** **S1** **[verified by running]** `_Sweep._bind_sweep_axis`. The stored label and unit are
+used whatever `sweep=` asks for, so the committed Stark archive opened with `sweep="V_A"`
+shows volts as `E_F (mV/nm)`. `extract_dipole_lengths` checks the unit, accepts it, and
+returns 4.65 nm where the field gives 0.47. *Fix:* the stored label belongs to the stored
+sweep key only; the stored unit also needs the row's scale and unit to be the file's.
+
+**A37. A failed overwrite destroys the archive it was replacing.**
+**[FIXED — 2026-12-27]** **S2** **[verified by running]** `hdf5.write_sweep` opens the target with `"w"`, which
+truncates it, before anything has been checked. A mistyped `compression=` leaves a broken
+file where the good one was. *Fix:* write beside it and `os.replace` on success.
+
+**A38. A dotted output folder is taken for a filename.**
+**[FIXED — 2026-12-27]** **S1** **[verified by running]** `converters._default_output`, `_dir_output` and the image
+stacker treat any suffix as a file extension, so `out="converted/T_4.2K"` sends every
+export in a folder to one path. With `overwrite=True` the last one survives and the run
+reports success. *Fix:* only the suffixes this package writes name a file.
+
+**A39. Image conversion wraps values that do not fit.**
+**[FIXED — 2026-12-27]** **S3**
+**[verified by running]** `converters._as_image_dtype` casts without looking: 70000 as
+`uint16` is 4464, and −1 is 65535. `"auto"` does the same above `uint32`. *Fix:* a forced
+type refuses; `"auto"` falls back to `float32`.
+
+**A40. A loader's `bg_region=` is ignored by the cloud analysis.**
+**[FIXED — 2026-12-27]** **S1** **[verified by running]** `diffusion._load_image` reads `img_raw` and applies only
+the region passed to the analysis call. With the region declared on the image instead, the
+threshold is taken on the pedestal and the "cloud" is the whole frame: 261121 px² against
+2622 px². *Fix:* fall back to the object's own corrected frame. The fear behind reading
+`img_raw`, a double subtraction, is unfounded; see the correction under **A5**.
+
+**A41. `_apply_bg_region` accepts regions and statistics it cannot honour.**
+**[FIXED — 2026-12-27]** **S1** **[verified by running]** `bg_stat="Median"` silently means the mean; a pair of
+tuples in place of slices indexes two pixels; a region off the frame returns all NaN.
+*Fix:* validate once, in `processing._apply_bg_region`.
+
+**A42. `animate_wl_pl_spectra_grid` always raises.**
+**[FIXED — 2026-12-27]** **S2** **[verified by running]** `NormalizedSpectrumPanel.init_artists` still expects a
+frame count where `animate_panels` passes the list of frames, so the panel has never been
+drawn. Behind the crash are four quieter faults: it draws raw spectra on the wavelength
+axis whatever was loaded, smooths by default (**A27**), numbers frames by position, and
+`TrimmedImageSequence` drops the image background. *Fix:* all together, by handing the
+original scans to `animate_panels(frames=…)`.
+
+**A43. Per-frame values are paired with frames without a length check.**
+**[FIXED — 2026-12-27]** **S1**
+`diffusion.analyse_diffusion_sequence(var_array=)` and a precomputed `seq_result=` are
+accepted at any length, which labels frames with values that are not theirs. `_order_by_iter`
+reports a gap inside a sequence and says nothing when `iter_0` itself is missing, which
+shifts every frame by one. Extends **A18**. *Fix:* refuse a wrong length; warn for an image
+folder that does not start at 0.
+
+**A44. Labels that name a unit or a coordinate the data does not have.**
+**[FIXED — 2026-12-27]** **S4**
+`plot_current` always writes nA and µW, whatever `curated_units=` declared. The
+`plot_spectrum` legend reads `E_F = …` on any dual-gated scan with a geometry, so the
+lines of a power sweep all carry the same text. *Fix:* read `curated_parameters`; label
+with the coordinate that was swept.
+
+**A45. An up-and-down sweep hides half of itself on a map.**
+**[FIXED — 2026-12-27]** **S3**
+`plot_spectral_map` places rows at their coordinate, so the return half of a loop is drawn
+over the outward half. Loading warns; the map does not. *Fix for now:* refuse, and name
+`y_axis="index"`, which shows both. Supporting hysteresis properly is a design question.
+
+**A46. The documented `extent=` for a Raman map puts pixel centres at the edges.**
+**[FIXED — 2026-12-27]** **S1** The recipe passes the first and last coordinates as the image edges, half a step
+short on each side. A position read off that plot disagrees with `nearest_index` over 39%
+of the area of the committed map. *Fix:* a `RamanMap.extent` with half-step edges.
+
+**A47. An unknown `model=` fits a Gaussian.**
+**[FIXED — 2026-12-27]** **S1** **[verified by running]**
+`fit_scan_peak` and `track_peak_energies` compare against `"lorentzian"` and treat anything
+else, `"Lorentzian"` included, as a Gaussian. *Fix:* one checked name table for both.
+
+**A48. `find_extra_peaks` refits without the caller's bounds and baseline.**
+**[FIXED — 2026-12-27]** **S1** **[verified by running]** The refit starts from the previous result's parameters and
+drops everything else about the fit, so the WSe₂ X0 moves from 1.730 to 1.541 eV when a
+further peak is looked for. *Fix:* carry both on `FitResult` and reuse them.
+On the position scan the notebook uses, X0 at (0, 0) now reads 1.701 eV instead of 1.541.
+XT sits exactly on its lower limit, 1.650 eV, at two of the four positions, so the limit and
+not the data sets it there; nothing reports that (**A59**).
+
+**A49. Automatic seeding places several peaks on the tallest one.**
+**[FIXED — 2026-12-27]** **S1**
+Candidates are ranked by height, so noise on the shoulder of a strong peak outranks a
+separate weaker peak. *Fix:* rank by prominence.
+
+**A50. A failed fit is returned as though it had worked.**
+**[FIXED — 2026-12-27]** **S3**
+`extract_fit_param_map` and `track_peak_energies` record the starting guess of a fit that
+did not converge. A few such points carry almost no weight, but if every fit in a range
+fails a dipole length is still returned. `extract_dipole_length` also refuses a gate-voltage
+sweep on a scan that has `ef`. Both arrived when it was folded into
+`extract_dipole_lengths`. *Fix:* NaN for a fit that did not converge; restore the refusal.
+
+**A51. Power-law and energy-shift fits accept a nest.**
+**[FIXED — 2026-12-27]** **S1**
+`extract_amplitude_scaling` and `extract_energy_shift` fit a voltage × power nest against
+the flat point number and report an exponent. *Fix:* refuse a nest, and refuse a power law
+against the index. *Fixed* for every straight-line fit, the dipole ones included, and by
+range rather than outright: a range that stays on one line of the nest is still fitted,
+since `index_ranges=[(0, 9)]` on a scan loaded with `sweep="power"` was right before.
+
+**A52. `normalise_area(x=…)` raises.**
+**[FIXED — 2026-12-27]** **S2** **[verified by running]** It calls
+`np.trapz`, removed from NumPy. *Fix:* `scipy.integrate.trapezoid`, with the sign corrected
+for a descending axis.
+
+**A53. `method="minmax"` reports an uncertainty of zero.**
+**[FIXED — 2026-12-28]** **S1**
+**[verified by running]** `_dipole_minmax` looks for the steepest and shallowest lines
+through every error bar. Real data has no such line, the program is infeasible, and both
+slopes fall back to the same value. *Fix:* remove the method (agreed with Brandon).
+
+**A54. The dipole uncertainty ignores how far the points lie from the line.**
+**[FIXED — 2026-12-28]** **S1** **[verified by running]** `_dipole_wls` used
+`absolute_sigma=True`, so only the per-point centre errors entered. On
+`examples/data/stark-shift` that gave ±0.0006 nm with a reduced χ² of 10.5. *Fixed:* the
+error is `curve_fit`'s default, which follows the scatter (±0.0019 nm), and χ²ᵣ is reported
+beside it (`dev/decisions/0051`).
+
+#### Waiting on a decision
+
+**A55. A log-spaced sweep refuses some of its own values.** — *open* **S2**
+**[verified by running]** `_axis_atol` is a fraction of the whole travel, wider than the
+smallest steps of a sweep that covers decades: 7 of the 44 powers in the committed 1L-WSe₂
+sweep cannot be looked up, and an evenly spaced sweep of 1002 points or more collapses to
+one level. A nest can refuse its own levels the same way. Any change amends `0018`.
+
+**A56. Cosmic-ray repair replaces real signal on a strong peak.** — *open, opt-in* **S1**
+**[verified by running]** `processing._detect_cosmic_rays_1d` uses one noise estimate for
+the whole spectrum, set by the quiet pixels, and a bright peak's shot noise exceeds it. On
+the 20 µW sweep 3426 pixels are flagged and about 10 are spikes; the median integrated
+intensity falls 0.4%. The reference is never repaired. A local noise estimate flags 17.
+
+**A57. Cloud area depends on defaults and on the faint glow around the cloud.** — *open*
+**S1** A single frame is analysed without smoothing and keeps every region; a sequence is
+smoothed and keeps the largest. `DiffusionCloudPanel` defaults to `"otsu"` and everything
+else to `"1/e"` (53480 against 2588 px²). Areas of weak clouds read 13–23% low because the
+peak is taken from one noisy pixel. A glow 4–8 counts above the frame corners changes the
+growth with power from 25% to about 0; whether it is exciton emission is not known.
+
+**A58. An animation's colour scale is set by its first frame.** — *open* **S1, picture
+only.** On the committed position scan 33 of 46 frames saturate.
+
+**A59. Two width faults in the Voigt fits.** — *open* **S1** `fit_raman_modes` has an
+undocumented 0.5 cm⁻¹ floor that the B₂g Lorentzian width sits on in all 45 spectra (total
+width 11% low), and `_pseudo_voigt_fwhm_eta`'s mixing weight is applied to peak heights
+where the published form applies to areas, which moves `fwhm_g` and `fwhm_l` though not
+centres, areas or total widths. Nothing reports a parameter that finished on its bound;
+see also **A31**.
+
+**A60. `classify_raman_layer` uses a fixed 150-count threshold.** — *open* **S1 at low
+exposure.** A short exposure of a bilayer falls below it and is called a monolayer.
+
+**A61. A saturated laser spot reads 21–25% too large.** — *open* **S1** Two committed laser
+images have a flat top, and the fit widens to follow it without a warning.
+
+**A62. `Louca2023` is labelled as monolayer MoS₂.** — *open* **S1**
+`reference/registry.py`. The paper is about bilayers.
+
+**A63. Re-saving an archive loses what it cannot re-derive.** — *open* **S3** The stored
+reference, `contrast_mode`, `cosmic_rays` and `source_file` are dropped, and reopening with
+a different `gates=` reverses the field without comment.
+
+#### Edge cases, recorded together
+
+**A64. Loaders.** — *open.* AttoCube blocks are never checked for a shared wavelength axis
+(S3). `sweep="electric_field"` is refused when one gate is grounded (S2). A matching
+reference is refused below about 500 nm, through rounding at three decimals (S3). Returned
+spectra are writable views of the stored array (S3). `_validate_axis_and_signals` reads
+`n_sweeps` before assigning it (S3). A very small nest with overlapping levels can load in
+the wrong shape (S1, rare). For a back-and-forth raster the message recommends asserting
+`n_fast=`, which mislabels alternate rows (S1, after a warning). `RamanMap` accepts a shift
+row of the wrong length; `DektakScan` ignores the units in the file (S3).
+
+**A65. Processing and images.** — *open.* `_window_slice`, `subtract_background`, `crop` and
+`plot_spectral_series` treat a window's ends differently (S3). A NaN or a zero noise
+estimate switches spike detection off silently, and end pixels are never flagged (S3).
+`_draw_region_box` fails on `slice(-20, None)` (S3). `origin="image_center"` is half a pixel
+off, and `origin="center"` always reports (0, 0) (S3). A blank laser image returns twice the
+radius it should (S3). `trim_to_sweep_count` drops any number of frames (S4).
+
+**A66. Archives and conversion.** — *open.* `stack=True, out="all.tif"` can overwrite the
+archive it sits beside (S3). A `raw` folder is not recognised from a relative path (S3). The
+declared point count is not stored, a skipped IRF is not reported, and the help names
+`tmdc-convert` where the installed command is `leman-convert` (S4).
+
+**A67. Fitting.** — *open.* One NaN pixel ends `fit_scan_peak` (S3). `fit_pl_peaks` works in
+eV only (S2 in nm). An integer `sweep_mask` is taken as positions (S3). Dips with automatic
+seeds converge on nothing (S3). Unknown Raman seed names are ignored (S3). A centre outside
+`x_range` is accepted (S4). Tracks of several moving peaks swap at a crossing (S1 there).
+`extract_amplitude_scaling`'s defaults fall back to raw height, pedestal included (S3).
+Compound ranges break `print` (S3). `MV/m` is refused (S3).
+
+**A68. Plots.** — *open.* The laser circle ignores `extent=` (S3).
+`plot_multi_voigt_overlay` omits a linear baseline's slope (S3). A one-point map is blank
+(S3). `plot_spectral_series` is empty for a window that misses the axis, and
+`alpha_by_series` can raise (S3). Animation axes read "(um)" for pixels (S4). Reusing a
+panel corrupts the first animation, and `laser_ref=` is ignored for scans already built
+(S3). `save_figure` asks before overwriting by default and can write `x.png.png` (S4).
+
+**A69. Images, a second list.** — *open.*
+- `animate_wl_pl_spectra` compares the white light with the *shortest* other panel and then
+  sets `frames=`, which switches off the length check in `animate_panels`. White light 47,
+  PL 100 and spectra 46 animates 46 frames and warns about the white light only, where the
+  docstring promises a refusal (S3). *Fix:* trim only when the other panels agree.
+- One hot pixel can set the `"1/e"` threshold of a single image. **[verified by running]**
+  `position-scan/PL/pl_iter_0005.csv` gives 3 px² at (246, 319) with the defaults of
+  `analyse_diffusion_cloud`, and 1987 px² at (272, 205) with those of the sequence. No
+  warning (S3). See **A57** for the defaults.
+- `ACLaserRefImg` cannot report that there is no spot. **[verified by running]** An image of
+  noise returns a centre and a radius without a warning (S3).
+- `DiffusionCloudPanel(seq_result=…, show_roi=True)` draws no box: it asks the sequence for
+  `roi`, which only its frames have. `plot_diffusion_cloud(result=…, roi=, bg_region=)`
+  draws boxes the result was not computed with (S4).
+- A `np.float32` threshold is refused, and `_ACImg.__array__` lacks `copy=`, which warns
+  under NumPy 2 (S3). **[verified by running]**
+- Text: `architecture.md` and `0045` mention second moments, and none are computed; the
+  header of `diffusion.py` says `fitting.py` models spatial profiles, and it does not;
+  `example_locating_laser_spot` calls `tophat_radius` the radius of the white-light spot,
+  and it is the filter's; `example_position_xy_scan` still stores the crash of **A42** as its
+  output (S4).
+
+**A70. A measured background is taken off a reference it does not belong to.**
+**[FIXED — 2026-12-28]** **S1** **[verified by running]**
+`0043` point 3 takes `k·(R − B)`, on the assumption that the background does not depend on
+exposure. Brandon, 2026-12-28: it does. `bg_spectrum=` is then the background of the sample's
+exposure, and wrong for a reference that needs `reference_scale=` because its exposure was
+different. On the committed pair, with the reference recomputed as if taken at half the
+exposure, the contrast of one sweep point over 690–760 nm should be +0.172:
+
+| Share of the 625 counts that grows with exposure | `bg_spectrum=` with `reference_scale=2` | `bg_region_nm=` with `reference_scale=2` |
+|---|---|---|
+| 0% | +0.172 | +0.172 |
+| 5% | +0.218 | +0.172 |
+| 25% | +0.374 | +0.172 |
+| 100% | +1.276 | +0.172 |
+
+`k·R − B` is right only for the last row and gives −0.300 for the first, so the factor alone
+cannot settle it: each spectrum needs the background of its own exposure. A window does that
+already. *Fixed:* `bg_spectrum=` with a `reference_scale=` other than 1 is refused and points
+at the window (`dev/decisions/0049`).
+
+Fixed with it:
+- A one-point `ACSpectralSweep` was refused as a reference, on its shape, although
+  `_resolve_aux_spectrum` said a sweep's single column is accepted (S3). A sweep with as many
+  points as the sample is divided point by point.
+- A reference loaded with its own window, given to a scan with no background, was accepted,
+  and the pedestal then stayed in the sample alone: 0.647 where the contrast is 0.1 (S1). Now
+  refused.
+- The light power that both files record was never compared (S4). A difference above 1% now
+  warns (`dev/decisions/0050`).
+
+No committed AttoCube export records an exposure time. None of its 57 named rows is one, and
+`Picoharp - Actual Measurement Time` is 0 throughout, so a reference given as a sweep cannot
+supply `k` either.
+
+### Opened 2026-12-28 by the review of `fix/claude-oneshots`
+
+**A71. A map refuses a one-way sweep that has several spectra per setting.**
+**[FIXED — 2026-12-28]** **S2** **[verified by running]** Introduced with **A45**.
+`_refuse_turning_axis` compared the retreat with half the *median* step, which is meter noise
+when settings are repeated: with three spectra per setting, 3 of 40 one-way sweeps were drawn
+at 0.1% noise and none at 1%. *Fixed:* half the largest step (`dev/decisions/0052`).
+
+**A72. The median filter of a map gives wrong values beside a blank pixel.**
+**[FIXED — 2026-12-28]** **S1, opt-in** **[verified by running]** `smooth_median` passed
+`NaN` to `scipy.ndimage.median_filter`, which sorts. Older than the branch, and made common by
+**A32**, which leaves a contrast blank where the reference holds no light. On the committed
+pair with `median_kernel=3` and a window at 657–672 nm, 152 of 67000 cells went blank, 248 got
+a wrong value and 289 blank cells got a number. *Fixed:* a blank cell stays blank and is left
+out of the medians around it; a block with no blank is filtered as before.
+
+**A73. A dipole fit counts points it left out.**
+**[FIXED — 2026-12-28]** **S3** **[verified by running]** **A54** leaves points without an
+error bar out of the line, but `converged_mask` still marked them and R² still included them:
+"21 of 21 used" and R² 0.923 where 19 points were fitted, with R² 1.000. The dipole length and
+its error were right. `extract_energy_shift` shares the R². *Fixed:* `_extract_linear_fits`
+chooses the points once, and the fit, R² and `converged_mask` all use that choice. In
+`plot_stark_shift` a point left out is now absent, and in `plot_multi_stark_shift` it is grey.
+
+**A74. A background of several spectra beside a reference fails on array shapes.**
+**[FIXED — 2026-12-28]** **S2** **[verified by running]** Since **A32** the background comes off
+the reference too, and a `bg_spectrum=` sweep of several spectra then met one reference
+spectrum in `subtract_spectrum`: "background must be 1-D or the same shape". Before **A32** it
+loaded, with the background off the sample only. *Fixed:* refused before the file is read, in
+words. `bg_spectrum` is the dark response (Brandon, 2026-12-28), which does not depend on the
+sweep point, so one spectrum serves. The message does not suggest averaging: a bare array has
+no wavelength axis to be checked, and `SyntheticSpectralSweep` reads one in the caller's order,
+not in that of `best_spectra`. The docstring of `subtract_spectrum` no longer calls a
+substrate reference a background.
+
+**A75. A map can draw a short return over itself.** — *open* **S1, picture only.**
+**[verified by running]** The other side of **A71**. The check for a sweep that turned back
+also refused fine one-way sweeps, whose largest step is meter scatter; that half is **fixed
+2026-12-28** by allowing a retreat of 5% of the travel (`dev/decisions/0053`). What it does not
+recognise:
+
+- a return of 5% of the travel or less;
+- a return shorter than half the largest step. That takes very uneven steps, as in a
+  log-spaced power sweep that goes down and comes back part of the way: 100, 50, 20, 10, 5, 2,
+  1, 2, 5, 10 is drawn, with the second 2, 5 and 10 over the first;
+- a full loop with one stray reading at either end, which makes the largest step large enough
+  to hide it.
+
+Whether the group measures such sweeps is not settled. If
+it does, the rule needs the scatter of the readings at one setting, not only their steps.
+
+**A77. Two error bars decide a whole line.** **[FIXED — 2026-12-28]** **S1, rare**
+**[verified by running]** Since **A54** a point without an error bar is left out when two
+others have one, and a line passes through any two points: with 2 of 21 the slope came out as
+−4.0e-4 where it is +4.0e-4, with R² = 1.000. *Fixed:* it takes three, and the points left out
+are named in a warning (`dev/decisions/0054`).
+
+**A76. Whether a contrast should take a background, and what to do near the dark level.** —
+*open, waiting on a decision* **S1 at low signal.** **[verified by running]** Brandon,
+2026-12-28: the group does not usually subtract a background from a reflectance contrast, and
+may not want it offered. It stays as `0043` has it until that is settled. For the decision:
+
+- **Published practice subtracts it.** The notebooks of Dijkstra et al., "Ten-valley excitonic
+  complexes in charge-tunable monolayer WSe2", *Nature Communications* (2025),
+  doi:10.1038/s41467-025-65731-x (data: doi:10.14459/2025mp1793118) take a detector background
+  stored in each file off the sample and off the reference, divide each by its exposure time,
+  and form `(S − R)/R`. `k·(R − B)` with `k` the ratio of the exposures gives the same numbers
+  on the data of figures 1, 2 and 3. For figures 2 and 3 the loaders refuse it, because the
+  exposures differ (22 s with 30 s, 8 s with 10 s) and `0049` keeps `bg_spectrum=` to one
+  exposure. On their detector the background at 22 s and at 30 s is the same, 106.05 and 106.03
+  counts, so whether it depends on the exposure is a property of the detector.
+- **How much it matters depends on the signal.** In figure 1 the background is 2–8% of the
+  reference between 1.6 and 1.8 eV and moves the contrast by at most 0.03. On the committed
+  pair it is 625 of about 1500 counts, and leaving it in halves the contrast: +0.185 against
+  +0.380 over 690–760 nm. Nothing warns.
+- **Near the dark level the contrast is noise.** A pixel is blanked only where `R − B` is zero
+  or negative. With a window at 775–781 nm, 48 more pixels of the committed pair lie within
+  three standard deviations of zero, and their contrasts run from −10 to +13.5, where the rest
+  of the spectrum stays between −0.84 and 1.66. `spectral_contrast` has `min_reference=` for
+  this; the loaders do not offer it.
+- **They subtract a second background, from the contrast itself:** its mean over the gate
+  voltages that show no feature, which removes interference fringes. The package has no such
+  step, and `bg_spectrum=` is not it.
 
 
 ## B. Dead parameters — accepted, documented, silently ignored
@@ -1814,6 +2240,9 @@ the deprecated loader).
 (default)"; the signature default is `False`, and `False` is intended. README §2
 inherits the same claim. Fix the docs, not the code.
 
+**[FIXED]** Both the docstring and the README now give `False` as the default. Marked on
+2026-12-27.
+
 **C4.** README's package-structure tree omits `diffusion.py` and the whole
 `reference/` sub-package; its module-reference tables omit `SingleSpectrum`,
 `SingleImage`, `ACImg`, `plot_power_series`, `animate_panels`, and the
@@ -1941,6 +2370,31 @@ that would change what, if anything, is handed to `as_grid` here.
 true.
 
 
+**C12. References, docstrings and notebooks that no longer match the code.** — *open,
+opened 2026-12-27.*
+
+- `load_reference`'s docstring example raises (S2). `openpyxl` is needed and not declared
+  (S2 on a fresh install). Repeated sweep values are lost, because the loader keys a dict
+  by value (S3).
+- `reference/processors/Dijkstra2025.py` unpickles downloaded files with certificate checks
+  switched off. Unpickling runs code from the file, so this is a security fault.
+- `rep_rate`, `meas_time` and `picoharp_counts` are documented on the TRPL loader and do
+  not exist. The sweep index is documented as 1…N and is 0…N−1. The advice to pass
+  `sweep=None` is wrong for an `.h5`, where `"index"` is the way out (S4).
+- `ACSpectralSweep._repr_extra_lines` has unreachable code after its `return` (S5).
+- `example_2L_WSe2`, `example_import_zenodo_data_WSe2_1L` and `old_example_stark_shift` call
+  names that are gone; `example_hdf5_roundtrip_reflectance.ipynb` is an empty file.
+- `roi`, `bg_region` and `bg_stat` are undocumented on several diffusion and plotting
+  functions (S4).
+
+**C13. The recipe for rebuilding a contrast from an archive leaves out its corrections.**
+**[FIXED — 2026-12-28]** **S1** **[verified by running]** `docs/api/hdf5.md` passed back
+`reference` alone. That was enough while `read_sweep` returned the reference with its scale
+folded in; since **A32** it returns the measured spectrum and the factor separately, so
+`reference_scale=2` gave S/R 1.054 where the scan had 0.527. *Fixed:* the recipe passes back
+everything the archive records, and a test runs the code block of the page.
+
+
 ## D. Duplication
 
 **D1.** `_draw_region_box` existed **verbatim** in both `processing.py` and
@@ -1994,7 +2448,7 @@ question this half did not raise — the two drawers spell the label differently
 (`"Laser 1/e² (5.0 px)"` against `"$1/e^2$ Radius (5.0 px)"`), and the `loaders` one is
 visible, because `show_image(legend=True)` puts it in a legend.
 
-**D3.** `DeviceGeometry` precomputes `self.slabs` in `__init__` "for efficiency",
+**D3.** **[FIXED — 2026-12-27]** `DeviceGeometry` precomputes `self.slabs` in `__init__` "for efficiency",
 then `eps_stack` calls `self._slabs()` again while `d_stack` uses the cached one.
 Still open after the A2 pass — deliberately left, to keep that change to one thing.
 Two sources for one list: they agree today, but the cache goes stale if anyone
@@ -2008,12 +2462,17 @@ single expression — worse than the present duplication. Resolve the cache firs
 the reuse follows. Dropping the cache is the obvious call: `_slabs()` sums three or
 four tuples, so "for efficiency" is not buying anything measurable.
 
+*Fixed:* `self.slabs` is gone and `d_stack` calls `_slabs()`. The reuse it blocked is open to
+whoever next edits these properties.
+
 **D4.** ~~`fit_multi_lorentzian` re-implements `_make_result` inline~~ — fixed
 alongside the baseline work.
 
 **D5.** `extract_dipole_length` accepts both `ef_range` and `Efield_range` for the
 same thing, with a precedence rule. Pick one and deprecate the other. (Pylance
 already flags `ef_range` as unused.)
+
+**[FIXED]** `Efield_range` is gone and `ef_range` is the one spelling. Marked on 2026-12-27.
 
 **D6.** `reference/processors/__init__.py` does a dynamic glob-import over the
 directory **and** then `from .X import *` for every module — each processor is
@@ -2047,6 +2506,9 @@ Not touched: `plot_diffusion_cloud`'s remaining shape, which is **E11**.
 
 **D8.** Plotting bypasses `processing`: `plot_spectrum` / `plot_single_spectrum` do
 `y / y.max()` with no zero guard, while `processing.normalise_peak` exists and guards it.
+
+**[FIXED]** Both functions call `processing.normalise_minmax`. Marked on 2026-12-27. What is
+left is whether that is the right normalisation, which is **A28**.
 
 **D9.** Two background conventions for the same idea —
 `processing.subtract_background` (spectral, `mean`, x-range) vs
@@ -2137,6 +2599,10 @@ pull request and every push to `main`, on Linux, Windows and macOS. Reasoning an
 rejected alternatives: `dev/decisions/0027-the-suite-runs-in-ci-on-three-systems.md`.
 E4's coverage half stands unchanged: `diffusion` still has no tests.
 
+*Update 2026-12-27.* `diffusion` has tests (`tests/test_diffusion.py`), and the suite is 1232
+tests. What is still uncovered is listed by the findings themselves: **A24**, **A32**,
+**A37** and **A42** all sat in code the suite did not reach, or reached with a test that
+pinned the fault.
 
 **E5. Packaging.** `pyproject` lists `ffmpeg` as a dependency: that PyPI package is
 an unmaintained wrapper, not the ffmpeg *binary* matplotlib needs. Use
@@ -2152,6 +2618,10 @@ out; `egg-info/` is gitignored, so this is local-only and clears on reinstall.
 Harmless until someone runs `tmdc-convert` and gets an `ImportError` — but it makes
 the *installed* package look like it has a CLI that the source tree does not have.
 Whether the converters belong on `main` is a merge decision, not a packaging one.
+
+*Correction 2026-12-27.* `h5py` cannot become an extra as things stand: `hdf5` is imported
+with the package, so `import leman` would fail without it. The converter's entry point is
+now declared, as `leman-convert`; some help text still says `tmdc-convert` (**A66**).
 
 **E6. Small sharp edges.**
 - `ACLaserRefImg.show_image` temporarily sets `self.laser_ref = self`
@@ -2345,6 +2815,8 @@ generalisation there rather than a parallel implementation.
 
 Full remaining plan: `dev/plan-E12.md`.
 
+*Correction 2026-12-27.* "Nothing is broken" was wrong. The `E_F` legend default and the fixed
+units in `plot_current` put wrong labels on figures: **A44**.
 
 **E13. `remove_cosmic_rays` was reachable but not wired to a scan.**
 **[FIXED — 2026-08-05]** Added 2026-08-05. The function existed with tests and nothing
@@ -2522,6 +2994,10 @@ frame 0, so `update` sees `[0, 0, 0, 0, 1, 2, 3]` for a four-frame animation; th
 compare the sequence with consecutive repeats collapsed, so they pin our frame order rather
 than matplotlib's priming. And the layout assertion turned up **E20**.
 
+*Correction 2026-12-27.* `NormalizedSpectrumPanel` was only ever tested by calling its methods
+directly, never through `animate_panels`, which is how a panel that always raises stayed
+green: **A42**.
+
 **E20. The shared title is placed from a hardcoded axes fraction and collides with anything
 the panels draw on top.** **[FIXED — 2026-08-12]** **[verified by running]**
 `animate_panels` puts its shared title at
@@ -2648,8 +3124,8 @@ the package. Confirmed by reverting: it fails against the pre-fix code.
 The second is the other half, and is the reason this is not simply a deletion: a lazy
 import that is never exercised is a `NameError` waiting to happen, and nothing else in the
 suite calls `fit_sparse_lifetime`. It is a smoke test only — that the call completes and
-returns a `SparseLifetimeResult` — and makes no claim about the lifetimes, which are
-fitted against a model misaligned with the data until **A24** is fixed.
+returns a `SparseLifetimeResult` — and makes no claim about the lifetimes, which
+`tests/test_fitting_lifetime.py` covers (**A24**).
 
 **E23. `fit_scan_lifetime`'s two defaults contradict each other.**
 `t_range=(-0.2, 1.3)` gives a 1.5 ns fit window while `tau_range=(1e-3, 5.0)` puts
@@ -2659,6 +3135,11 @@ because a candidate much longer than the window is nearly flat across it and the
 degenerate with an offset, and one tiny coefficient at a very long lifetime can then
 dominate the amplitude-weighted average. One of the two defaults should move; which one
 depends on the decay being measured, so it is a physics call.
+
+Two more calls of the same kind became visible once **A24** was fixed. The model has no
+offset term, so a flat background can only be described by the longest lifetimes; and
+`alpha` has no agreed value, although it decides how many lifetimes survive. A synthetic
+decay with a rise in it still comes back 14–51% too long.
 
 **E24. `as_image_grid` loads every frame at once.**
 It stacks the whole sequence: for `examples/data/position-xy-scan` that is 58 frames of
@@ -2776,8 +3257,8 @@ themselves. The standing one-line **don't** for each lives in `.claude/CLAUDE.md
 
 ## Suggested order
 
-1. **A18** — the live bug left in section A once the Raman and TRPL entries are set
-   aside. It is cheaper than this list has assumed: the frame-window work removed
+1. **A18** (**fixed 2026-12-27**) — the live bug left in section A once the Raman and
+   TRPL entries are set aside. It is cheaper than this list has assumed: the frame-window work removed
    `_resolve_var`'s truncation, so the frames being drawn are known where they are
    needed. (This item used to read **A5**, "the last live bug in section A", to be
    taken with **E11**; A5 was fixed on 2026-08-07 and `tests/test_diffusion.py` exists
@@ -2827,7 +3308,9 @@ deprecation cost — which is the argument for taking them now rather than later
 1. **A24** first, and ahead of everything else on this list. It is the only entry here
    that makes numbers wrong rather than raising, `examples/example-trpl.ipynb`'s committed
    outputs already carry them, and it needs the first test to reach `fit_sparse_lifetime`
-   at all. The docstring's contrary claim is corrected in the same change.
+   at all. The docstring's contrary claim is corrected in the same change. **Fixed
+   2026-12-27**; the notebook's outputs have not been re-run and still carry the old
+   numbers.
 2. **A25** — same class as A24 (wrong data, no error raised) and much cheaper:
    `np.full(..., np.nan)` plus a check that every grid cell was written. **Fixed
    2026-08-25**, and the check went in as a per-cell row count rather than a
@@ -2878,6 +3361,11 @@ TRPL support landed on 2026-07-30 along with the rename and arbitrary-sweep rewr
 (folding in E1, part of E7b, and turning up A6). **E12** is the plotting half of that
 work and should ride along with E3/E11. **E10** is questions only Brandon can answer;
 nothing above depends on them, but every task touching data paths or notebooks does.
+
+**Opened 2026-12-27 by the full audit:** **A32–A68** and **C12**. Taken in the order they
+are numbered: **A32–A54**, and with them **A18**, **A24**, **A27** and **D3**, are fixed.
+**A22** and **A55–A63** wait for a decision each. **A64–A69**
+and **C12** are edge cases and text, to be taken by whatever next edits their function.
 
 ## Possible future work
 

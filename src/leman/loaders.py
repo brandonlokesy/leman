@@ -51,6 +51,7 @@ from __future__ import annotations
 import functools as _functools
 import importlib.resources as _resources
 import inspect
+import operator
 import io
 import numbers as _numbers
 import re
@@ -245,7 +246,6 @@ class DeviceGeometry:
         self.d_hbn_bottom = d_hbn_bottom
         self.eps_hbn      = eps_hbn
         self.label        = label
-        self.slabs = self._slabs()  # precompute for efficiency
 
     # --- Classmethod for backward compatibility ----------------------------
 
@@ -436,7 +436,7 @@ class DeviceGeometry:
         --------
         d_2d : the TMDC layers alone.
         """
-        return sum(d for d, _ in self.slabs)
+        return sum(d for d, _ in self._slabs())
 
     @property
     def stack_label(self) -> str:
@@ -1009,10 +1009,6 @@ _FRAME_SOURCES = {
     "bg"   : "load_frame_bg",
 }
 
-# Statistics _apply_bg_region can estimate a pedestal with.  Kept next to the
-# sources because the two together are the whole frame-correction vocabulary.
-_BG_STATS = ("median", "mean")
-
 
 def _resolve_frame(scan, idx: int, frame_source: str = "best") -> np.ndarray:
     """
@@ -1228,6 +1224,41 @@ def _read_block_layout(path) -> dict:
     }
 
 
+def _is_parameter_table(path, blocks: dict) -> bool:
+    """
+    Whether a spectral-layout export holds a parameter table and no spectra.
+
+    A white-light image sequence is written with such a file beside it.  The
+    header declares one ``[Par, Wavelength, ExpROI1, ExpROI2]`` block per frame,
+    and the columns do not follow it: the first quarter holds one parameter
+    snapshot per frame, the second is zero and the other half is blank.
+
+    Decided from the first line under the header, so the cost does not depend on
+    the size of the file.  In an export that does hold spectra, that line has a
+    wavelength and two readings in every block, zeros included, so half of it is
+    never blank.
+
+    Parameters
+    ----------
+    path : str or Path
+    blocks : dict
+        What :func:`_read_block_layout` returned for *path*.
+    """
+    n = blocks["n_blocks"]
+    if blocks["block_width"] != 4:
+        return False
+    with open(path, "r") as fh:
+        fh.readline()
+        # Past the label column: 4n named fields, a quarter of them per group.
+        cells = [c.strip() for c in fh.readline().split(",")[1:1 + 4 * n]]
+    snapshots, zeros, blank = cells[:n], cells[n:2 * n], cells[2 * n:]
+    try:
+        return (len(cells) == 4 * n and all(snapshots) and not any(blank)
+                and all(float(c) == 0 for c in zeros))
+    except ValueError:              # a blank or a word where a zero belongs
+        return False
+
+
 def _slice_spectral_blocks(d: np.ndarray, roles: tuple, row_labels: list,
                           path) -> dict:
     """
@@ -1388,7 +1419,8 @@ def _drop_unwritten_blocks(axis_col: np.ndarray, path) -> tuple:
 _ITER_INDEX = re.compile(r"_iter_(\d+)$", re.IGNORECASE)
 
 
-def _order_by_iter(files: list, path, *, stacklevel: int) -> list:
+def _order_by_iter(files: list, path, *, stacklevel: int,
+                   from_zero: bool = False) -> list:
     """
     Sort per-point export files by the integer in their ``_iter_N`` suffix.
 
@@ -1409,6 +1441,11 @@ def _order_by_iter(files: list, path, *, stacklevel: int) -> list:
         Stack level for the warnings below, counted from inside this function, so
         ``2`` attributes them to the immediate caller.  A caller reached through
         several private layers passes the depth that lands on its own entry point.
+    from_zero : bool
+        Whether the export is known to start at ``iter_0``, so that a first file
+        with any other index means the start is missing.  True of an image
+        sequence.  Not assumed of a TRPL folder: some hold nothing before a later
+        index, and nothing says that a file is missing from them.
 
     Returns
     -------
@@ -1427,7 +1464,8 @@ def _order_by_iter(files: list, path, *, stacklevel: int) -> list:
         exceeds the number of distinct points and every point from the collision
         onward is offset against a per-point variable array.
     UserWarning
-        If iterations are missing between the lowest and highest present.
+        If iterations are missing below the highest present — from ``iter_0`` up
+        when *from_zero* is set, and from the lowest present otherwise.
     """
     indexed = []
     for f in files:
@@ -1467,11 +1505,14 @@ def _order_by_iter(files: list, path, *, stacklevel: int) -> list:
         )
 
     seen    = [idx for idx, _ in indexed]
-    missing = sorted(set(range(seen[0], seen[-1] + 1)) - set(seen))
+    start   = 0 if from_zero else seen[0]
+    missing = sorted(set(range(start, seen[-1] + 1)) - set(seen))
     if missing:
+        named = (str(missing) if len(missing) <= 10
+                 else f"[{', '.join(map(str, missing[:10]))}, …] ({len(missing)} in all)")
         warnings.warn(
-            f"'{path}' is missing iteration(s) {missing} between iter_"
-            f"{seen[0]} and iter_{seen[-1]} — an aborted or partly copied "
+            f"'{path}' is missing iteration(s) {named} between iter_"
+            f"{start} and iter_{seen[-1]} — an aborted or partly copied "
             f"export. The {len(seen)} file(s) present are loaded in order, so "
             f"index i is not iteration i.",
             UserWarning, stacklevel=stacklevel,
@@ -2153,14 +2194,40 @@ class _Sweep:
 
         Called last in construction: resolving a sweep validates against
         ``n_sweeps``, which is not known until the signal array is in place.
+
+        A recorded label and unit describe the axis the file was written with, so
+        they are used only when that is the axis being read.  Under another
+        ``sweep=`` they would name a quantity that is not plotted.
         """
         meta = self.source_metadata
         (self.sweep_type, self._sweep_source,
          self._sweep_label, self._sweep_unit) = self._resolve_sweep(
-            sweep       if sweep       is not None else meta.get("sweep"),
-            sweep_label if sweep_label is not None else meta.get("sweep_label"),
-            sweep_unit  if sweep_unit  is not None else meta.get("sweep_unit"),
-        )
+            sweep if sweep is not None else meta.get("sweep"),
+            sweep_label, sweep_unit)
+
+        if self.sweep_type != meta.get("sweep"):
+            return
+        if sweep_label is None and "sweep_label" in meta:
+            self._sweep_label = meta["sweep_label"]
+        if (sweep_unit is None and "sweep_unit" in meta
+                and self._row_reads_as_recorded(self._sweep_source[1])):
+            self._sweep_unit = meta["sweep_unit"]
+
+    def _row_reads_as_recorded(self, name) -> bool:
+        """
+        Whether curated entry *name* gives the numbers and unit the file recorded.
+
+        ``False`` once ``curated_scales=`` or ``curated_units=`` has changed the
+        row, because the recorded axis unit then belongs to different numbers.
+        ``True`` for a raw row and for a derived axis, which neither argument can
+        reach, and for a file written before units were recorded.
+        """
+        if name not in self._curated:
+            return True
+        _, scale, unit = self._curated[name]
+        meta = self.source_metadata
+        return (meta.get("curated_scales", {}).get(name, scale) == scale
+                and meta.get("curated_units", {}).get(name, unit) == unit)
 
     def _bind_nesting(self, fast_sweep, slow_sweep, *,
                       n_fast=None, n_slow=None,
@@ -2240,12 +2307,17 @@ class _Sweep:
         meta = self.source_metadata
         fast = fast_sweep if fast_sweep is not None else meta.get("fast_sweep")
         slow = slow_sweep if slow_sweep is not None else meta.get("slow_sweep")
-        n_fast = n_fast if n_fast is not None else meta.get("n_fast")
-        n_slow = n_slow if n_slow is not None else meta.get("n_slow")
-        fast_group_by = (fast_group_by if fast_group_by is not None
-                         else meta.get("fast_group_by"))
-        slow_group_by = (slow_group_by if slow_group_by is not None
-                         else meta.get("slow_group_by"))
+        # A recorded shape and grouping belong to the recorded pair of axes, in that
+        # order: on another pair they would divide the points up by a nest that is
+        # not the one being declared.
+        if (fast, slow) == (meta.get("fast_sweep"), meta.get("slow_sweep")):
+            # The two counts are one statement, so naming either replaces both.
+            if n_fast is None and n_slow is None:
+                n_fast, n_slow = meta.get("n_fast"), meta.get("n_slow")
+            fast_group_by = (fast_group_by if fast_group_by is not None
+                             else meta.get("fast_group_by"))
+            slow_group_by = (slow_group_by if slow_group_by is not None
+                             else meta.get("slow_group_by"))
 
         if fast is None and slow is None:
             # An asserted shape says how many points each axis has, and a grouping row
@@ -3258,7 +3330,8 @@ class _Sweep:
         ----------
         image_scan : object exposing ``n_frames`` and ``load_frame(idx)``
             E.g. :class:`ACImgSweep`, or anything else
-            :class:`~leman.plotting.ImageSequencePanel` accepts.
+            :class:`~leman.plotting.ImageSequencePanel` accepts.  Frames are
+            background-subtracted when it was loaded with a ``bg_region=``.
 
         Returns
         -------
@@ -3271,7 +3344,7 @@ class _Sweep:
             If no nest was declared, or if ``image_scan.n_frames`` does not
             equal :attr:`n_sweeps` — see :meth:`as_grid`.
         """
-        frames = [image_scan.load_frame(i) for i in range(image_scan.n_frames)]
+        frames = [_resolve_frame(image_scan, i) for i in range(image_scan.n_frames)]
         height, width = frames[0].shape
         flat = np.stack(frames, axis=-1).reshape(height * width, image_scan.n_frames)
         return self.as_grid(flat).reshape(height, width, *self.nesting.shape)
@@ -3446,9 +3519,11 @@ class _Sweep:
 
     def _positional_index(self, index, axis: str, length: int) -> int:
         """Validate an integer position, accepting Python-style negatives."""
+        # operator.index rather than int(): int() truncates, so 1.9 would name a
+        # point nobody asked for.  NumPy integers pass, floats of any value do not.
         try:
-            index = int(index)
-        except (TypeError, ValueError):
+            index = operator.index(index)
+        except TypeError:
             raise TypeError(
                 f"A {axis!r} index must be an integer, got {index!r}. To look up "
                 f"by value instead, use the *_at accessor."
@@ -3906,6 +3981,11 @@ _COSMIC_RAY_KEYS = frozenset(
     inspect.signature(processing.remove_cosmic_rays).parameters
 ) - {"spectra", "axis"}
 
+# How far the light power of a sample and its reference may differ, as a fraction,
+# before a contrast warns.  The difference goes into the contrast in full: 1% more
+# light on the sample moves a contrast of 0.38 by 0.014.
+_POWER_MISMATCH = 0.01
+
 
 class _SpectralSweep(_Sweep):
     """
@@ -3923,7 +4003,8 @@ class _SpectralSweep(_Sweep):
     reader should be able to see it rather than infer it from a template
     method::
 
-        self._check_spectral_arguments(bg_region_nm, bg_region_eV, cosmic_rays)
+        self._check_spectral_arguments(bg_region_nm, bg_region_eV, cosmic_rays,
+                                       bg_spectrum, reference, reference_scale)
         payload = self._decode_and_describe(path, spectra_type=..., ...)
         self.wavelength = payload["wavelength"]
         # ... set the signal array, then _validate_payload()
@@ -3962,17 +4043,22 @@ class _SpectralSweep(_Sweep):
 
     def _check_spectral_arguments(
         self, bg_region_nm, bg_region_eV, cosmic_rays,
+        bg_spectrum, reference, reference_scale,
     ) -> None:
         """
-        Reject a mistyped argument before the file is read.
+        Reject a mistyped or contradictory argument before the file is read.
 
         Raises
         ------
         ValueError
-            If both background windows are given, or ``cosmic_rays`` carries a
-            key :func:`processing.remove_cosmic_rays` does not accept.
+            If both background windows are given; if ``cosmic_rays`` carries a
+            key :func:`processing.remove_cosmic_rays` does not accept; if
+            *reference_scale* is not a positive finite number; if *bg_spectrum*
+            holds several spectra beside a *reference*; or if the
+            backgrounds given would leave the sample and the reference corrected
+            differently.
         """
-        # Both checks precede the read: an export is large enough that a mistyped
+        # Every check precedes the read: an export is large enough that a mistyped
         # argument should not cost the decode before it is reported.
         if bg_region_nm is not None and bg_region_eV is not None:
             raise ValueError(
@@ -3988,6 +4074,58 @@ class _SpectralSweep(_Sweep):
                     f"'axis' are set by the loader. Pass cosmic_rays={{}} to "
                     f"accept every default."
                 )
+        if reference_scale is not None and not (
+                np.isfinite(reference_scale) and reference_scale > 0):
+            raise ValueError(
+                f"reference_scale must be a positive number, got "
+                f"{reference_scale!r}. It multiplies the reference before the "
+                f"contrast divides by it, so zero or a negative value leaves no "
+                f"pixel to divide by."
+            )
+
+        # The detector's background grows with exposure, so one measured
+        # background belongs to one exposure.  A factor other than 1 says the
+        # reference had a different one.  A window has no such limit: it is read
+        # off each spectrum separately.
+        if (bg_spectrum is not None and reference is not None
+                and reference_scale not in (None, 1)):
+            raise ValueError(
+                f"bg_spectrum cannot be combined with reference_scale="
+                f"{reference_scale!r}. bg_spectrum is one measured background, "
+                f"taken at one exposure, and it would be subtracted from both "
+                f"the sample and the reference; a detector background changes "
+                f"with exposure, so it is wrong for a reference taken at "
+                f"another. Use bg_region_nm / bg_region_eV instead: they read "
+                f"the background of each spectrum from that spectrum itself."
+            )
+
+        # The dark response does not depend on the sweep point, and a single
+        # reference could not say which of several was its own.
+        if reference is not None and getattr(bg_spectrum, "n_sweeps", 1) > 1:
+            raise ValueError(
+                f"bg_spectrum holds {bg_spectrum.n_sweeps} spectra, and a contrast "
+                f"takes one: it is subtracted from the reference as well as from the "
+                f"sample. Pass a single dark spectrum."
+            )
+
+        # A reference loaded with a background of its own has no pedestal left.
+        # A window on this scan is still right: a second window mean is zero.
+        if getattr(reference, "spectra_bg", None) is not None:
+            if bg_spectrum is not None:
+                raise ValueError(
+                    "reference is already background-subtracted, and bg_spectrum "
+                    "would be subtracted from it a second time. Load the reference "
+                    "without a background: every background given to this scan is "
+                    "taken off the reference as well."
+                )
+            if bg_region_nm is None and bg_region_eV is None:
+                raise ValueError(
+                    "reference is background-subtracted but this scan is not, so "
+                    "the contrast would compare light alone with light plus "
+                    "background. Give this scan bg_region_nm / bg_region_eV, "
+                    "which is taken off the reference as well, or load the "
+                    "reference without a background."
+                )
 
 
     def _bind_aux_spectra(
@@ -3999,6 +4137,11 @@ class _SpectralSweep(_Sweep):
         Called before the sweep axis is bound, because resolving an auxiliary
         spectrum can fail on a grid mismatch and that is the more useful error
         of the two to see first.
+
+        Raises
+        ------
+        ValueError
+            If an auxiliary spectrum is not on this scan's wavelength axis.
         """
         self.apply_jacobian  = apply_jacobian
         self.contrast_mode   = contrast
@@ -4007,9 +4150,79 @@ class _SpectralSweep(_Sweep):
         # Auxiliary spectra, resolved onto this scan's own wavelength grid.
         self.bg_spectrum = self._resolve_aux_spectrum(bg_spectrum, "bg_spectrum")
         self.reference   = self._resolve_aux_spectrum(reference, "reference")
-        if self.reference is not None and reference_scale is not None:
-            self.reference = self.reference * float(reference_scale)
+        # stacklevel: the helper, this method, __init__, then the caller.
+        self._warn_if_powers_differ(reference, stacklevel=4)
 
+    def _warn_if_powers_differ(self, reference, *, stacklevel: int) -> None:
+        """
+        Warn when the sample and a reference sweep record different light powers.
+
+        Compares the two ``power`` rows and changes nothing.  Does nothing when
+        *reference* is not a sweep, when either power is missing, or when a
+        *reference_scale* was given: that is the caller stating the factor.
+        """
+        if self.reference_scale is not None or not isinstance(reference, _SpectralSweep):
+            return
+        sample, ref = self._curated_or_none("power"), reference._curated_or_none("power")
+        if (sample is None or ref is None
+                or self._curated["power"][2] != reference._curated["power"][2]):
+            return
+        # One reference point serves the whole scan; a longer reference is used
+        # point by point.  Any other length is refused when the contrast is formed.
+        if ref.size not in (1, sample.size):
+            return
+        ref = np.broadcast_to(ref, sample.shape)
+
+        # A reading that is not positive is a meter that recorded nothing.
+        recorded = (sample > 0) & (ref > 0)
+        ratio    = sample[recorded] / ref[recorded]
+        differs  = np.abs(ratio - 1.0) > _POWER_MISMATCH
+        if not differs.any():
+            return
+
+        # A single factor can only correct a ratio that holds along the sweep.
+        lo, hi = ratio.min(), ratio.max()
+        if hi - lo <= _POWER_MISMATCH * lo:
+            found  = f"{np.median(ratio):.4g}"
+            advice = (f"If the exposure times were the same, reference_scale="
+                      f"{np.median(ratio):.4g} corrects for it; reference_scale=1 "
+                      f"keeps the contrast as it is.")
+        else:
+            found  = f"{lo:.4g} to {hi:.4g} along the sweep"
+            advice = ("No single reference_scale= corrects a ratio that changes "
+                      "along the sweep; reference_scale=1 keeps the contrast as it "
+                      "is.")
+        warnings.warn(
+            f"The light power of the sample and of the reference differ by more "
+            f"than {_POWER_MISMATCH:.0%} at {int(differs.sum())} of "
+            f"{sample.size} sweep point(s): sample / reference = {found}. A "
+            f"contrast reads that as a difference in reflectance. Nothing has "
+            f"been corrected. {advice}",
+            UserWarning, stacklevel=stacklevel,
+        )
+
+    def _subtract_backgrounds(self, counts: np.ndarray) -> np.ndarray:
+        """
+        Take every declared background off *counts*, shape ``(n_pixels, n)``.
+
+        One function for the sample and the reference, so the two halves of a
+        contrast cannot be corrected differently.  The measured spectrum goes
+        first and the window mean is then read off **what remains**: measured the
+        other way round, the window still holds the pedestal that *bg_spectrum*
+        is about to remove, and it comes off twice.
+
+        Returns *counts* itself when no background was declared.
+        """
+        if self.bg_spectrum is not None:
+            counts = processing.subtract_spectrum(counts, self.bg_spectrum, axis=0)
+        if self.bg_region_nm is not None:
+            counts = subtract_background(
+                counts,
+                bg_region = self.bg_region_nm,
+                x         = self.wavelength,
+                axis      = 0,
+            )
+        return counts
 
     def _build_correction_ladder(
         self, cosmic_rays, bg_region_nm, bg_region_eV, *, stacklevel: int,
@@ -4124,23 +4337,11 @@ class _SpectralSweep(_Sweep):
                 self.spectra_cr, self.wavelength, _sort_idx, apply_jacobian
             )
 
-        # --- Wavelength-space corrections, in the order the physics requires ---
-        # 1. the bg_region window mean
-        # 2. a measured background spectrum.
-        # Both must precede any ratio: a pedestal in either array biases a contrast
-        # non-linearly, and both must precede the Jacobian (a flat pedestal B
-        # becomes B·λ²/hc — curved, not flat — in energy space).
-        corrected = signal
-        if self.bg_region_nm is not None:
-            corrected = subtract_background(
-                corrected,
-                bg_region = self.bg_region_nm,
-                x         = self.wavelength,
-                axis      = 0,
-            )
-        if self.bg_spectrum is not None:
-            corrected = processing.subtract_spectrum(
-                corrected, self.bg_spectrum, axis=0)
+        # --- Wavelength-space corrections ---------------------------------------
+        # Ahead of the ratio, because a pedestal in either array biases a contrast
+        # non-linearly, and ahead of the Jacobian, because a flat pedestal B
+        # becomes B·λ²/hc — curved, not flat — in energy space.
+        corrected = self._subtract_backgrounds(signal)
 
         # The background rung, on both axes.  Compared against `signal`, not
         # `spectra`, so a cosmic-ray repair on its own does not masquerade as a
@@ -4160,9 +4361,18 @@ class _SpectralSweep(_Sweep):
             self.contrast = None
             self.energy_contrast = None
             self.reference_guarded = None
+            self.contrast_reference = None
         else:
+            # The same backgrounds off the reference, then the factor: k·(R − B),
+            # with B the reference's own background.  A window mean always is; a
+            # bg_spectrum is only when k is 1, which _check_spectral_arguments
+            # has already required.
+            # [:, None] / [:, 0]: one column, so both arrays take the same path.
+            scale = 1.0 if self.reference_scale is None else float(self.reference_scale)
+            self.contrast_reference = scale * self._subtract_backgrounds(
+                self.reference[:, None])[:, 0]
             self.contrast, self.reference_guarded = processing.spectral_contrast(
-                corrected, self.reference, mode=contrast, axis=0,
+                corrected, self.contrast_reference, mode=contrast, axis=0,
             )
             # The Jacobian is NOT applied here, whatever apply_jacobian says:
             # (S·λ²/hc)/(R·λ²/hc) = S/R, so it cancels identically in a ratio.
@@ -4239,6 +4449,10 @@ class _SpectralSweep(_Sweep):
             return values
 
         values = np.asarray(getattr(spec, "best_spectra", spec.spectra), dtype=float)
+        # A sweep of one point holds (n_pixels, 1): its only column is the
+        # spectrum.  With more columns the sweep points have to match this scan's.
+        if values.ndim == 2 and values.shape[1] == 1:
+            values = values[:, 0]
         wavelength = np.asarray(wavelength, dtype=float)
         if wavelength.shape != self.wavelength.shape or not np.allclose(
                 wavelength, self.wavelength, rtol=1e-6, atol=0.0):
@@ -4692,20 +4906,36 @@ class ACSpectralSweep(_SpectralSweep):
         from a window of the spectrum itself, this removes wavelength-dependent
         structure — a dark frame or stray-light reference.  Applies to PL and
         reflectance alike.  Must be on this scan's wavelength axis; a mismatch
-        raises rather than resampling.
-    reference : path, SingleSpectrum or array, optional
+        raises rather than resampling.  Take it at the same exposure as this
+        scan: the detector's background changes with exposure.  For the same
+        reason it is refused beside a *reference_scale* other than 1.  Beside a
+        *reference* it has to be a single spectrum.
+    reference : path, SingleSpectrum, sweep or array, optional
         Reference spectrum against which to form a **contrast** — for
         reflectance, the bare-substrate measurement.  Supplying it is what opts
         into :attr:`contrast` / :attr:`energy_contrast`; nothing is computed
-        otherwise.  Background-corrected first if *bg_spectrum* is also given.
+        otherwise.  A loaded sweep must have one point, used for the whole scan,
+        or as many points as this scan, used point by point.  Give it **as measured**: *bg_region_nm* / *bg_region_eV* and
+        *bg_spectrum* are taken off the reference exactly as they are off the
+        sample, because a pedestal left in either one biases the ratio.  A
+        reference loaded with a background of its own is refused unless this scan
+        is given *bg_region_nm* / *bg_region_eV*.  A *cosmic_rays* repair is not
+        applied to it.
+
+        **It must share the sample's exposure time and light power.** The power
+        is compared when the reference is a loaded sweep that records it, and a
+        difference above 1% warns; nothing is corrected.  A 2-row reference file
+        records no power, and no export records the exposure time, so matching
+        those is the caller's responsibility.
     reference_scale : float, optional
-        Multiplies *reference* before the contrast is formed.  Needed when the
-        reference was **not** acquired at the same integration time and
-        excitation power as the sample, because for a reference scaled by *k*,
-        ``(S − kR)/(kR)`` is a *biased* contrast rather than a rescaled one.  A
-        2-row reference CSV carries no parameter rows, so the package cannot
-        check this and cannot correct for it: matching the acquisition, or
-        supplying the ratio here, is the caller's responsibility.
+        Multiplies the background-corrected *reference* before the contrast is
+        formed, for a reference that was **not** acquired at the exposure time and
+        light power of the sample: 2 for a reference taken at half the exposure.
+        Left out, such a reference gives a *biased* contrast rather than a
+        rescaled one.  Giving a value, 1 included, also turns off the comparison
+        of light powers.  Subtract the background with *bg_region_nm* /
+        *bg_region_eV*, which read it off each spectrum separately; a
+        *bg_spectrum* belongs to one exposure and is refused here.
     contrast : {"contrast", "ratio"}
         Which contrast to form when *reference* is given — ``(S − R)/R`` or
         ``S/R``.  See :func:`~leman.processing.spectral_contrast`.
@@ -4829,9 +5059,17 @@ class ACSpectralSweep(_SpectralSweep):
         :attr:`contrast` on the ascending energy axis, built with the Jacobian
         **off** regardless of *apply_jacobian* — ``(S·λ²/hc)/(R·λ²/hc) = S/R``,
         so it cancels exactly in a ratio.
+    reference : np.ndarray or None, shape (n_pixels,)
+        The reference spectrum as it was supplied, with no background removed and
+        no *reference_scale* applied.
+    contrast_reference : np.ndarray or None, shape (n_pixels,)
+        What the contrast was divided by: :attr:`reference` with this scan's
+        backgrounds taken off it, times *reference_scale*.
     reference_guarded : np.ndarray or None, shape (n_pixels,)
-        Which reference pixels were non-positive and so excluded from the
-        contrast (``NaN`` there).  Returned so the gaps can be handled knowingly.
+        Which pixels of :attr:`contrast_reference` were non-positive and so
+        excluded from the contrast (``NaN`` there).  Pixels with no light on them
+        are expected here once a background is subtracted.  Returned so the gaps
+        can be handled knowingly.
     bg_region_nm : tuple or None
         The background window actually used, always in nm (even if the
         caller supplied *bg_region_eV*).
@@ -5077,7 +5315,8 @@ class ACSpectralSweep(_SpectralSweep):
         curated_units   : dict  = None,
         roi             : int   = None,
     ):
-        self._check_spectral_arguments(bg_region_nm, bg_region_eV, cosmic_rays)
+        self._check_spectral_arguments(bg_region_nm, bg_region_eV, cosmic_rays,
+                                       bg_spectrum, reference, reference_scale)
 
         # --- Decode, and settle everything independent of the spectral axis ---
         payload = self._decode_and_describe(
@@ -5154,6 +5393,10 @@ class ACSpectralSweep(_SpectralSweep):
                 f"({', '.join(blocks['roles'])}), but "
                 f"{cls.__name__} reads {cls._LAYOUT_KIND} exports. "
                 f"Use {_CLASS_FOR_KIND[blocks['kind']]} instead."
+            )
+        if _is_parameter_table(path, blocks):
+            raise ValueError(
+                f"'{path}' is {_CSV_KIND_REASON['parameter_table']}."
             )
 
         width, n_declared = blocks["block_width"], blocks["n_blocks"]
@@ -5403,9 +5646,11 @@ class BTSpectralSweep(_SpectralSweep):
     bg_spectrum : optional
         A measured background on this scan's own wavelength grid.
     reference : optional
-        A reference spectrum; supplying it is what opts into :attr:`contrast`.
+        A reference spectrum, as measured; supplying it is what opts into
+        :attr:`contrast`.  The backgrounds above are taken off it as well.
     reference_scale : float, optional
-        Multiplies *reference* before the contrast is formed.
+        Multiplies the background-corrected *reference* before the contrast is
+        formed.
     contrast : {"contrast", "ratio"}
         ``(S-R)/R`` or ``S/R``.
     apply_jacobian : bool
@@ -5499,7 +5744,8 @@ class BTSpectralSweep(_SpectralSweep):
         curated_scales  : dict  = None,
         curated_units   : dict  = None,
     ):
-        self._check_spectral_arguments(bg_region_nm, bg_region_eV, cosmic_rays)
+        self._check_spectral_arguments(bg_region_nm, bg_region_eV, cosmic_rays,
+                                       bg_spectrum, reference, reference_scale)
 
         # --- Decode, and settle everything independent of the spectral axis ---
         payload = self._decode_and_describe(
@@ -5912,11 +6158,14 @@ class SyntheticSpectralSweep(_SpectralSweep):
     bg_region_nm, bg_region_eV : tuple, optional
         Window whose mean is subtracted as a pedestal. At most one.
     bg_spectrum : optional
-        A background on this sweep's own wavelength grid.
+        A background on this sweep's own grid.  A bare array, here and in
+        *reference*, is one value per row of *spectra*, in the same order.
     reference : optional
-        A reference spectrum; supplying it is what opts into :attr:`contrast`.
+        A reference spectrum, as measured; supplying it is what opts into
+        :attr:`contrast`.  The backgrounds above are taken off it as well.
     reference_scale : float, optional
-        Multiplies *reference* before the contrast is formed.
+        Multiplies the background-corrected *reference* before the contrast is
+        formed.
     contrast : {"contrast", "ratio"}
         ``(S-R)/R`` or ``S/R``.
     apply_jacobian : bool
@@ -6006,7 +6255,8 @@ class SyntheticSpectralSweep(_SpectralSweep):
         contrast        : str   = "contrast",
         apply_jacobian  : bool  = False,
     ):
-        self._check_spectral_arguments(bg_region_nm, bg_region_eV, cosmic_rays)
+        self._check_spectral_arguments(bg_region_nm, bg_region_eV, cosmic_rays,
+                                       bg_spectrum, reference, reference_scale)
 
         # Checked and copied before anything else, so the shared steps below
         # see arrays in the shape every decoder returns.  _decode hands this
@@ -6020,6 +6270,9 @@ class SyntheticSpectralSweep(_SpectralSweep):
         )
         self.wavelength = self._payload["wavelength"]   # nm, ascending
         self.spectra    = self._payload["spectra"]      # (n_pixels, n_sweeps)
+        # Where each stored pixel sat in the caller's arrays, for the auxiliary
+        # spectra that arrive without an axis of their own.
+        self._row_order = self._payload["row_order"]
         del self._payload
         self._validate_payload()
 
@@ -6112,11 +6365,27 @@ class SyntheticSpectralSweep(_SpectralSweep):
             "parameters" : rows,
             "metadata"   : {},
             "n_declared" : None,
+            "row_order"  : order,
         }
 
     def _decode(self, path) -> dict:
         """Return the arrays given to the constructor; there is no file."""
         return self._payload
+
+    def _resolve_aux_spectrum(self, spec, name: str) -> np.ndarray:
+        """
+        As for a measured sweep, with a bare array read in the order of *spectra*.
+
+        A bare array has no axis to be checked against, and the caller built it
+        beside the axis they passed, which may be the reverse of the one stored.
+        A path or an object with a ``wavelength`` is on that wavelength axis
+        already and is left alone.
+        """
+        values = super()._resolve_aux_spectrum(spec, name)
+        if (values is None or isinstance(spec, (str, Path))
+                or getattr(spec, "wavelength", None) is not None):
+            return values
+        return values[self._row_order]
 
     def _validate_payload(self) -> None:
         """The shared consistency checks; the rest ran on the caller's arrays."""
@@ -7018,6 +7287,33 @@ class RamanMap:
         """Number of Y positions."""
         return self.y.size
 
+    @property
+    def extent(self) -> tuple:
+        """
+        Outer edges of the map in µm, ``(left, right, bottom, top)``.
+
+        What :func:`~leman.plotting.plot_image` takes as ``extent=``, with
+        ``origin="lower"``.  Half a step beyond the first and last position on each
+        axis, so that a pixel is centred on the position it was measured at and a
+        point read off the plot is the one :meth:`nearest_index` returns.
+
+        Positions are taken as evenly spaced, which an image has to assume.  An axis
+        holding one position has no step of its own and is given the other's.
+
+        Examples
+        --------
+        >>> plot_image(raman_map.counts[:, :, 0], extent=raman_map.extent,
+        ...            origin="lower")                          # doctest: +SKIP
+        """
+        # Average step per axis; 0.0 where a single position leaves none.
+        steps  = [float(np.ptp(v)) / max(v.size - 1, 1) for v in (self.x, self.y)]
+        shared = max(steps) or 1.0
+        edges  = []
+        for positions, step in zip((self.x, self.y), steps):
+            half   = 0.5 * (step or shared)
+            edges += [float(positions[0]) - half, float(positions[-1]) + half]
+        return tuple(edges)
+
     def spectrum_at(self, ix: int, iy: int) -> np.ndarray:
         """Counts at grid position ``(ix, iy)``, shape ``(n_shift,)``."""
         return self.counts[iy, ix, :]
@@ -7059,22 +7355,29 @@ _IMAGE_MIN_ROWS = 3
 
 # What each _classify_csv kind is, and where it should go instead — shared by the
 # "nothing usable here" error and the "these were skipped" warning so one file
-# kind is described one way.  The two _BLOCK_LAYOUTS kinds take their class name
+# kind is described one way, and what ACSpectralSweep says when handed the one
+# spectral-headed file that holds no spectra.  The two _BLOCK_LAYOUTS kinds take
+# their class name
 # from _CLASS_FOR_KIND rather than repeating it.
 _CSV_KIND_REASON = {
     "spectrum"     : "a two-row single spectrum (row 0 wavelength in nm, row 1 "
                      "counts) — load it with SingleSpectrum",
     "spectral"     : f"a spectral export — load it with {_CLASS_FOR_KIND['spectral']}",
     "temporal"     : f"a temporal export — load it with {_CLASS_FOR_KIND['temporal']}",
+    "parameter_table" : "the parameter table written beside a white-light image "
+                     "sequence — one snapshot of the settings per frame, and no "
+                     "spectra. The PL export of the same scan carries the same "
+                     "settings",
     "too_short"    : "a single row of numbers",
     "unrecognised" : "headed, but by no known AttoCube block layout",
     "unreadable"   : "empty or unreadable",
 }
 
 # Kinds that belong in an image directory and are therefore dropped in silence: an
-# acquisition writes its parameter export alongside the frames every time.  Every
-# other kind is named in a warning, having no routine reason to be there.
-_EXPECTED_NON_IMAGE_KINDS = frozenset(_CLASS_FOR_KIND)
+# acquisition writes its parameter export alongside the frames every time, as a
+# parameter table for white light and as a sweep for PL.  Every other kind is named
+# in a warning, having no routine reason to be there.
+_EXPECTED_NON_IMAGE_KINDS = frozenset(_CLASS_FOR_KIND) | {"parameter_table"}
 
 
 def _classify_csv(path: Path) -> str:
@@ -7095,6 +7398,7 @@ def _classify_csv(path: Path) -> str:
         ``"spectrum"`` for one of exactly two (a wavelength axis and its
         counts); ``"too_short"`` for one of a single row; ``"spectral"`` or
         ``"temporal"`` for an AttoCube export, named as in its header;
+        ``"parameter_table"`` for one with a spectral header and no spectra;
         ``"unrecognised"`` for a header matching no known block layout; and
         ``"unreadable"`` for an empty or unopenable file.
 
@@ -7132,9 +7436,10 @@ def _classify_csv(path: Path) -> str:
     # Headed files are classified where every other loader classifies them,
     # so "spectral" and "temporal" keep meaning the block layouts they name.
     try:
-        return _read_block_layout(path)["kind"]
+        blocks = _read_block_layout(path)
     except ValueError:
         return "unrecognised"
+    return "parameter_table" if _is_parameter_table(path, blocks) else blocks["kind"]
 
 
 class ACImgSweep:
@@ -7183,13 +7488,9 @@ class ACImgSweep:
         bg_region : tuple = None,
         bg_stat   : str   = "median",
     ):
-        if bg_stat not in _BG_STATS:
-            # _apply_bg_region falls through to the mean for anything that is not
-            # "median", so an unchecked typo silently changes the estimator.
-            raise ValueError(
-                f"bg_stat {bg_stat!r} is not recognised. "
-                f"Choose from: {list(_BG_STATS)}."
-            )
+        # Checked here as well as where it is used: no frame is read until one is
+        # asked for, and a typo should not wait for that.
+        processing._check_bg_stat(bg_stat)
 
         self.path      = str(path)
         self.geometry  = geometry
@@ -7226,7 +7527,7 @@ class ACImgSweep:
         # the wrong index into animations and into
         # analyse_diffusion_sequence(var_array=…).
         # stacklevel 3: the helper, this __init__, the caller's line.
-        self.files = _order_by_iter(images, path, stacklevel=3)
+        self.files = _order_by_iter(images, path, stacklevel=3, from_zero=True)
 
     @staticmethod
     def _describe_skipped(skipped: dict) -> str:

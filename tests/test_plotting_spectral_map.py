@@ -33,6 +33,8 @@ its limits from the array's own min and max, which a single ``NaN`` makes
 cell being masked is exactly the failure being pinned against.
 """
 
+import warnings
+
 import matplotlib
 matplotlib.use("Agg", force=True)      # headless: render without a display
 
@@ -40,7 +42,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 
-from leman import plotting
+from leman import plotting, processing
 from leman.loaders import ACSpectralSweep
 
 from test_loaders import (
@@ -272,6 +274,69 @@ def test_y_axis_does_not_apply_to_a_nest(nested):
 
 
 # ---------------------------------------------------------------------------
+# A sweep that turns back
+# ---------------------------------------------------------------------------
+
+def _gate_sweep(tmp_path, volts, sweep="V_A"):
+    n    = len(volts)
+    rows = {label: np.full(n, float(values[0])) for label, values in PARAMS.items()}
+    rows["V_A"] = np.asarray(volts, dtype=float)
+    path = tmp_path / "gate.csv"
+    make_spectral_csv(path, params=rows)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")          # loading a loop warns of the repeats
+        return ACSpectralSweep(str(path), spectra_type="PL", sweep=sweep)
+
+
+UP   = np.arange(-5.0, 5.5, 0.5)
+LOOP = {
+    "up then down"     : np.concatenate([UP, UP[-2::-1]]),
+    "through zero"     : np.concatenate([np.arange(0, 5.5, .5), np.arange(4.5, -5.5, -.5),
+                                         np.arange(-4.5, 0.5, .5)]),
+    "repeated"         : np.concatenate([UP, UP[-2::-1], UP[1:], UP[-2::-1]]),
+    "down then part up": np.concatenate([UP[::-1], UP[1:4]]),
+    "noisy repeats"    : (np.repeat([10, 20, 30, 20, 10], 5)
+                          * (1 + 0.01 * np.resize([0, 1, -1], 25))),
+    "back by 8 %"      : np.concatenate([np.arange(0, 101.0), np.arange(99, 91.0, -1)]),
+}
+
+
+@pytest.mark.parametrize("name", LOOP)
+def test_a_sweep_that_turns_back_is_refused(tmp_path, name):
+    scan = _gate_sweep(tmp_path, LOOP[name])
+    with pytest.raises(ValueError, match="turns back at sweep point .*y_axis='index'"):
+        plotting.plot_spectral_map(scan)
+
+    # The way out that the message names keeps every point.
+    mesh = plotting.plot_spectral_map(scan, y_axis="index")[2]
+    assert mesh.get_array().shape[0] == len(LOOP[name])
+
+
+def test_the_refusal_names_the_turning_point(tmp_path):
+    scan = _gate_sweep(tmp_path, LOOP["up then down"])
+    with pytest.raises(ValueError, match="V_A turns back at sweep point 20, where it reads 5"):
+        plotting.plot_spectral_map(scan)
+
+
+@pytest.mark.parametrize("volts", [
+    UP, UP[::-1],
+    np.array([1.0, 1.0]),
+    np.repeat([1.0, 2.0, 3.0], 4) + 1e-6 * np.resize([0, 1, -1], 12),   # plateaus, µV noise
+    np.geomspace(0.1, 300.0, 40) * (1 + 0.01 * np.resize([0, 1, -1], 40)),  # 1 % meter noise
+    np.repeat(np.linspace(10, 100, 10), 5) * (1 + 0.01 * np.resize([0, 1, -1], 50)),
+    np.repeat(np.linspace(100, 10, 10), 5) * (1 + 0.01 * np.resize([0, 1, -1], 50)),
+    # 0.5 % meter noise, larger than the steps
+    np.linspace(1, 100, 400) * (1 + 0.005 * np.random.default_rng(0).normal(size=400)),
+], ids=["up", "down", "held", "plateaus", "noisy log sweep", "noisy repeats",
+        "noisy repeats downward", "steps below the noise"])
+def test_a_one_way_sweep_is_drawn_whatever_its_noise(tmp_path, volts):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        mesh = plotting.plot_spectral_map(_gate_sweep(tmp_path, volts))[2]
+    assert mesh.get_array().shape[0] == len(volts)
+
+
+# ---------------------------------------------------------------------------
 # spectra_source picks the correction state, and labels it
 # ---------------------------------------------------------------------------
 
@@ -358,3 +423,23 @@ def test_rescale_img_survives_a_guarded_contrast_pixel(tmp_path, csv_path):
     assert finite.size == arr.size - scan.n_sweeps    # only that column is gone
     assert np.isfinite(finite).all()
     assert (finite.min(), finite.max()) == (0.0, 1.0)  # genuinely rescaled
+
+
+@pytest.mark.parametrize("shape", [(30, 8), (30,)], ids=["map", "spectrum"])
+@pytest.mark.parametrize("kernel", [2, 3, 5])
+def test_the_median_filter_leaves_missing_cells_out(kernel, shape):
+    data = np.random.default_rng(0).normal(size=shape)
+    data[[1, 4, 5, 17]] = np.nan                      # guarded reference pixels
+    data[(29,) if len(shape) == 1 else (29, 7)] = np.nan
+    out  = processing.smooth_median(data, kernel=kernel)
+
+    # The same median, one cell at a time.
+    padded = np.pad(data, (kernel // 2, kernel - 1 - kernel // 2), mode="reflect")
+    for cell in np.ndindex(shape):
+        window = padded[tuple(slice(i, i + kernel) for i in cell)]
+        if np.isnan(data[cell]):
+            assert np.isnan(out[cell])
+        elif np.isnan(window).any():
+            assert out[cell] == pytest.approx(np.nanmedian(window))
+        else:
+            assert out[cell] == np.sort(window, axis=None)[window.size // 2]

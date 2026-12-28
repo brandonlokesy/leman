@@ -62,6 +62,24 @@ acquisition-software misnomer. Read it as time; do not "fix" the name in the fil
 What reflectance needs is a reference spectrum, which arrives as a 2-row
 `SingleSpectrum` CSV of the bare substrate and carries **no parameter rows**.
 
+### A white-light sequence carries a parameter table under a spectral header
+
+The `wl/wl_<timestamp>_iter_0.csv` file beside a white-light image sequence declares one
+spectral block per frame and does not fill them. For `n` declared blocks its `4n` columns
+hold, on each of the 57 parameter rows:
+
+| Columns | Content |
+|---|---|
+| `0 … n−1` | the parameter's value at each of the `n` points, one column per point |
+| `n … 2n−1` | `0.0` |
+| `2n … 4n−1` | blank |
+
+Read by its header it decodes to a quarter of the points on a meaningless wavelength axis,
+which is why both committed ones (`position-scan`, 46 points; `position-xy-scan`, 57) are
+recognised from their first row and refused. In both, all 57 rows agree with the paired PL
+export point by point, so nothing is lost by not reading it. Why the exporter lays this one
+out differently is not known.
+
 ### Two separate over-allocations
 
 Easy to conflate, and they behave differently — one holds zeros, the other holds

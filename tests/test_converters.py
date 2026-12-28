@@ -15,6 +15,7 @@ Each frame is filled with its own iteration number, so a test can assert *which*
 file landed on a page rather than merely how many pages there are.
 """
 
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -214,6 +215,33 @@ def test_unknown_dtype_is_refused(tmp_path):
     with pytest.raises(ValueError, match="Unsupported image dtype"):
         converters.convert_image_csv_to_tiff(
             tmp_path / "img.csv", out=tmp_path, dtype="int8")
+
+
+@pytest.mark.parametrize("value", [70000.0, -1.0, np.nan, np.inf])
+def test_a_forced_type_refuses_a_value_it_cannot_hold(value):
+    # The cast itself never complains: 70000 comes out as 4464 and -1 as 65535.
+    image = np.full((3, 4), 5.0)
+    image[1, 2] = value
+    with pytest.raises(ValueError, match="uint16"):
+        converters._as_image_dtype(image, "uint16")
+
+
+@pytest.mark.parametrize("value", [2.0 ** 33, np.nan, np.inf])
+def test_auto_keeps_what_no_integer_type_can_hold_as_a_float(value):
+    image = np.full((3, 4), 5.0)
+    image[1, 2] = value
+    out = converters._as_image_dtype(image, "auto")
+    assert out.dtype == np.float32
+    assert np.array_equal(out, image.astype(np.float32), equal_nan=True)
+
+
+def test_the_largest_values_of_each_type_survive():
+    for dtype in ("uint16", "uint32"):
+        top = np.iinfo(dtype).max
+        image = np.array([[0.0, top], [1.0, 2.0], [3.0, 4.0]])
+        for asked in (dtype, "auto"):
+            out = converters._as_image_dtype(image, asked)
+            assert out.dtype == np.dtype(dtype) and out.max() == top
 
 
 # ---------------------------------------------------------------------------
@@ -625,6 +653,29 @@ def test_out_mirrors_the_source_tree(tmp_path):
     ]
 
 
+@pytest.mark.parametrize("name", ["T_4.2K", "0.5uW", "2026.07.30"])
+def test_a_folder_with_a_dot_in_its_name_is_a_folder(tmp_path, name):
+    # Temperatures and powers are what folders get named after.  Taken for a
+    # filename, every output went to that one path and the last one won.
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    for i in range(3):
+        _frame(raw, f"img_{i}.csv", i)
+    for i in range(2):
+        make_spectral_csv(raw / f"sweep_{i}.csv")
+    report = converters.convert_path(
+        raw, out=tmp_path / name, spectra_type="PL", overwrite=True)
+    assert report.errors == []
+    assert sorted(p.relative_to(tmp_path).as_posix() for p in report.outputs) == [
+        f"{name}/img_0.tif", f"{name}/img_1.tif", f"{name}/img_2.tif",
+        f"{name}/sweep_0.h5", f"{name}/sweep_1.h5"]
+    assert all(p.is_file() for p in report.outputs)
+
+    stack = converters.convert_image_dir_to_tiff_stack(raw, prefix="img_",
+                                                       out=tmp_path / name)
+    assert stack == tmp_path / name / "img_stack.tif"
+
+
 def test_a_repeated_filename_survives_the_mirror(tmp_path):
     # Flattened into one folder these two overwrite, or refuse.  Mirrored, each
     # keeps its own place, which is the whole reason out= is a root.
@@ -822,3 +873,12 @@ def test_the_cli_reports_a_deferred_directory(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "deferred" in out
     assert "name it on its own" in out
+
+
+def test_a_white_light_parameter_table_is_reported_and_not_archived(tmp_path):
+    source = DATA / "position-xy-scan" / "wl" / "wl_26_06_30_16_56_00_iter_0.csv"
+    table  = tmp_path / source.name
+    shutil.copy(source, table)
+    report = converters.convert_path(tmp_path, spectra_type="R", out=tmp_path / "out")
+    assert report.outputs == [] and report.errors == []
+    assert report.skipped == {table: "parameter_table"}

@@ -679,6 +679,18 @@ def test_as_image_grid_reshapes_a_stack_of_frames(nested):
             assert np.all(grid[:, :, slow, fast] == flat_index)
 
 
+def test_as_image_grid_uses_the_background_the_images_declare(nested):
+    class _Corrected(_FakeImageScan):
+        bg_region = (slice(0, 1), slice(0, 1))
+
+        def load_frame_bg(self, idx):
+            return self._frames[idx] - 100.0
+
+    frames = [np.full((2, 3), 100.0 + i) for i in range(N_SWEEPS)]
+    grid   = nested.as_image_grid(_Corrected(frames))
+    assert np.array_equal(grid[0, 0].ravel(), np.arange(N_SWEEPS))
+
+
 def test_as_image_grid_refuses_a_frame_count_mismatch(nested):
     frames = [np.zeros((2, 3)) for _ in range(N_SWEEPS + 1)]  # one too many
     with pytest.raises(ValueError, match="last axis"):
@@ -1048,6 +1060,27 @@ def test_an_asserted_shape_survives_a_round_trip(plateau_csv, tmp_path):
     assert back.nesting.shape == (N_SLOW, N_FAST)
     assert back.nesting.asserted
     assert np.allclose(back.nesting.slow_axis, scan.nesting.slow_axis)
+
+
+def test_a_recorded_shape_is_not_applied_to_another_pair_of_axes(plateau_csv, tmp_path):
+    # n_fast counts the points of the axis named fast.  With the two swapped it
+    # would divide the sweep by a count that belongs to the other one.
+    with pytest.warns(UserWarning, match="does not hold apart"):
+        scan = ACSpectralSweep(str(plateau_csv), spectra_type="PL",
+                               fast_sweep="V_B", slow_sweep="power", n_fast=N_FAST)
+    path = scan.to_hdf5(str(tmp_path / "asserted.h5"))
+    with pytest.raises(ValueError, match="does not describe"):
+        ACSpectralSweep(str(path), fast_sweep="power", slow_sweep="V_B")
+
+
+def test_one_count_replaces_the_recorded_pair(plateau_csv, tmp_path):
+    with pytest.warns(UserWarning, match="does not hold apart"):
+        scan = ACSpectralSweep(str(plateau_csv), spectra_type="PL",
+                               fast_sweep="V_B", slow_sweep="power", n_fast=N_FAST)
+    path = scan.to_hdf5(str(tmp_path / "asserted.h5"))
+    with pytest.warns(UserWarning, match="does not hold apart"):
+        back = ACSpectralSweep(str(path), n_fast=N_SLOW)
+    assert back.nesting.shape == (N_FAST, N_SLOW)
 
 
 def test_a_resolved_shape_is_not_stored_as_an_assertion(nested, tmp_path):

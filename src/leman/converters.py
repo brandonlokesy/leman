@@ -95,6 +95,7 @@ from .loaders import (
     ACSpectralSweep,
     ACTRPLSweep,
     _CSV_KIND_REASON,
+    _HDF5_SUFFIXES,
     _classify_csv,
     _order_by_iter,
 )
@@ -131,9 +132,9 @@ _KIND_ARTICLE = {
     "spectral": "a spectral export CSV",
 }
 
-# Largest value uint16 holds.  Integer counts above it need uint32, because
-# float32 cannot represent every integer past 2**24.
-_U16_MAX = 65535
+# Suffixes that make an `out=` one filename.  Everything this module writes, and
+# nothing else: see _names_a_file.
+_OUTPUT_SUFFIXES = (".tif", ".tiff") + _HDF5_SUFFIXES
 
 
 class ConversionReport(NamedTuple):
@@ -165,6 +166,17 @@ class ConversionReport(NamedTuple):
 # Output paths
 # ---------------------------------------------------------------------------
 
+def _names_a_file(out: Path) -> bool:
+    """
+    Whether an ``out=`` path names one output file rather than a folder.
+
+    Only a suffix this module writes does.  Any other dot is part of a folder's
+    name — ``T_4.2K``, ``0.5uW`` — and reading it as a filename would send every
+    output of a run to that one path.
+    """
+    return out.suffix.lower() in _OUTPUT_SUFFIXES and not out.is_dir()
+
+
 def _default_output(src, new_suffix: str, out=None) -> Path:
     """
     Resolve where converting *src* to *new_suffix* should write.
@@ -179,9 +191,9 @@ def _default_output(src, new_suffix: str, out=None) -> Path:
     new_suffix : str
         Suffix of the output, leading dot included, e.g. ``".tif"``.
     out : str or Path, optional
-        Explicit destination.  A path carrying a suffix is used verbatim; one
-        without (or an existing directory) is treated as a directory and the
-        output is named after *src*.
+        Explicit destination.  A path ending in a TIFF or HDF5 suffix is used
+        verbatim; anything else (or an existing directory) is treated as a
+        directory and the output is named after *src*.
 
     Returns
     -------
@@ -195,7 +207,7 @@ def _default_output(src, new_suffix: str, out=None) -> Path:
 
     if out is not None:
         out = Path(out)
-        return out / name if (out.suffix == "" or out.is_dir()) else out
+        return out if _names_a_file(out) else out / name
 
     # A raw/ folder already names its counterpart, so the output belongs beside
     # it rather than nested inside it.
@@ -233,7 +245,7 @@ def _dir_output(directory, stem: str, new_suffix: str, out=None) -> Path:
 
     if out is not None:
         out = Path(out)
-        return out / name if (out.suffix == "" or out.is_dir()) else out
+        return out if _names_a_file(out) else out / name
 
     root = directory.parent if directory.name.lower() == _RAW_DIR else directory
     return root / _OUT_DIR / name
@@ -362,7 +374,8 @@ def _image_frames(directory, prefix=None, *, stacklevel: int) -> tuple:
     skipped = {f: kind for f, kind in kinds.items() if kind != "image"}
     if not images:
         return [], skipped
-    return _order_by_iter(images, directory, stacklevel=stacklevel), skipped
+    return _order_by_iter(images, directory, stacklevel=stacklevel,
+                          from_zero=True), skipped
 
 
 def _describe(skipped: dict) -> str:
@@ -408,10 +421,11 @@ def _as_image_dtype(arr: np.ndarray, dtype: str) -> np.ndarray:
     Cast an image array for TIFF output.
 
     ``dtype="auto"`` keeps integer counts exactly — ``uint16`` up to 65535 and
-    ``uint32`` above it — and falls back to ``float32`` for anything else.  That
-    fallback is a **narrowing**: the CSV is read as ``float64``, so a non-integer
-    or negative image loses precision.  Force ``"float32"`` knowingly, or keep the
-    CSV.
+    ``uint32`` up to 4294967295 — and falls back to ``float32`` for anything else,
+    missing pixels included.  That fallback is a **narrowing**: the CSV is read as
+    ``float64``, so a non-integer or negative image loses precision.  Force
+    ``"float32"`` knowingly, or keep the CSV.  Forcing an integer type drops the
+    fractional part.
 
     Parameters
     ----------
@@ -426,23 +440,35 @@ def _as_image_dtype(arr: np.ndarray, dtype: str) -> np.ndarray:
     Raises
     ------
     ValueError
-        If *dtype* is not one of the four.
+        If *dtype* is not one of the four, or is an integer type that cannot hold
+        a value in *arr*.
     """
+    def fits(name) -> bool:
+        # astype wraps an out-of-range value and turns NaN into 0, both without a
+        # word, so the range is checked here.  False for NaN: it compares False.
+        return bool(np.all((arr >= 0) & (arr <= np.iinfo(name).max)))
+
     if dtype == "auto":
-        finite = arr[np.isfinite(arr)]
-        # An all-NaN frame has no integers to preserve, so it takes the float
-        # branch rather than casting NaN to an unsigned type.
-        is_count = bool(finite.size) and bool(
-            np.all(finite >= 0) and np.all(finite == np.round(finite))
-        )
-        if is_count:
-            return arr.astype(np.uint16 if finite.max() <= _U16_MAX else np.uint32)
+        # Narrowest first.  float32 cannot represent every integer past 2**24,
+        # which is why counts too large for uint16 go to uint32 and not to it.
+        for name in ("uint16", "uint32"):
+            if fits(name) and np.all(arr == np.round(arr)):
+                return arr.astype(name)
         return arr.astype(np.float32)
-    if dtype in _DTYPES[1:]:
-        return arr.astype(dtype)
-    raise ValueError(
-        f"Unsupported image dtype '{dtype}'. Choose from: {list(_DTYPES)}."
-    )
+    if dtype not in _DTYPES:
+        raise ValueError(
+            f"Unsupported image dtype '{dtype}'. Choose from: {list(_DTYPES)}."
+        )
+    if dtype != "float32" and not fits(dtype):
+        n_missing = int(np.count_nonzero(~np.isfinite(arr)))
+        raise ValueError(
+            f"This image does not fit in {dtype}, which holds 0 to "
+            f"{np.iinfo(dtype).max}: its values run from {np.nanmin(arr):g} to "
+            f"{np.nanmax(arr):g}"
+            + (f", with {n_missing} missing or infinite" if n_missing else "")
+            + ". Pass dtype='auto' to keep them, or 'float32'."
+        )
+    return arr.astype(dtype)
 
 
 # ---------------------------------------------------------------------------
@@ -743,10 +769,11 @@ def convert_path(
     out : str or Path, optional
         Output **root**.  The tree under *path* is mirrored beneath it, so
         ``<path>/spot01/01-PL/sweep.csv`` becomes
-        ``<out>/spot01/01-PL/sweep.h5``.  A path carrying a suffix is taken as one
-        filename and used verbatim — meaningful with *stack*, and a
-        ``FileExistsError`` on the second output otherwise.  Cannot be combined
-        with *from_raw*.
+        ``<out>/spot01/01-PL/sweep.h5``.  A path ending in ``.tif``, ``.tiff``,
+        ``.h5``, ``.hdf5`` or ``.he5`` is taken as one filename and used verbatim —
+        meaningful with *stack*, and a ``FileExistsError`` on the second output
+        otherwise.  Any other dot belongs to a folder name such as ``T_4.2K``.
+        Cannot be combined with *from_raw*.
 
         Omitted, the root is derived from the folder *named in the call*: if that
         folder is called ``raw``, the root is its sibling ``converted/`` and the
@@ -862,7 +889,7 @@ def convert_path(
         """
         if root is None:
             return None
-        if root.suffix and not root.is_dir():
+        if _names_a_file(root):
             return root                       # an explicit filename, not a root
         return root / folder.relative_to(anchor)
 

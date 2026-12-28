@@ -988,12 +988,13 @@ is physics.
         │
         │   signal = spectra_cr if repaired else spectra
         ▼  (wavelength space)
-   bg_region_nm  → subtract_background
-   bg_spectrum   → subtract_spectrum
+   bg_spectrum   → subtract_spectrum       ┐ _subtract_backgrounds, for the
+   bg_region_nm  → subtract_background     ┘ sample and the reference alike
         │
         ├──► spectra_bg  ──────────────────────►  energy_spectra_bg
         │
-        └──► reference= → spectral_contrast(corrected, reference)
+        └──► spectral_contrast(corrected, contrast_reference)
+                 │        contrast_reference = reference_scale × (reference − backgrounds)
                  └──► contrast, energy_contrast   (Jacobian NEVER applied)
 ```
 
@@ -1017,7 +1018,11 @@ The four rules encoded in that diagram:
    with no background supplied.
 
 3. **Background off both arrays before the ratio.** A pedestal in either biases a
-   contrast non-linearly.
+   contrast non-linearly. The measured spectrum comes off first and the window mean is
+   read from what remains, so giving both removes one pedestal once. `scan.reference`
+   stays as supplied. A window is read off each spectrum separately; a measured
+   `bg_spectrum` belongs to one exposure, so it is refused beside a `reference_scale`
+   other than 1. See `dev/decisions/0043` and `0049`.
 
 4. **The Jacobian is never applied to the contrast**, whatever `apply_jacobian` says.
    `(S·λ²/hc)/(R·λ²/hc) = S/R` exactly — it cancels identically, and applying it to
@@ -1277,7 +1282,10 @@ for, because nothing else has to be:
 
 All three read `argument if argument is not None else meta.get(...)`, and every
 parameter row is stored verbatim, so an archive is declared against exactly as the
-CSV was. An archive written with `--spectra-type PL` alone comes back with
+CSV was. The recorded label and unit are the exception: they describe the recorded axis,
+so another `sweep=` derives its own, as it would from the CSV, and a row rescaled at read
+time derives its unit. The same goes for a recorded nest shape and its grouping rows, which
+apply only to the recorded pair of axes. An archive written with `--spectra-type PL` alone comes back with
 `sweep_type == "index"`, and `sweep="V_A", gates=…, geometry=…` at read time work
 on it unchanged. `ACTRPLSweep` needs no flag at all — it defaults the type to
 `"TRPL"`, the class name having already declared the modality.
@@ -1430,8 +1438,8 @@ corrections-are-opt-in.** It is a *model term*, not a modification of the data:
 omitting it does not preserve anything, it silently migrates the dark-count pedestal
 into fitted amplitude and FWHM. Do not "fix" it to `"none"`.
 
-Note `voigt_approx` is implemented and reachable from no `fit_*`. Per *delete before
-documenting*, that is deletion material, not documentation material.
+`voigt_approx` is the lineshape behind every Voigt fit: `fit_voigt`, `fit_multi_voigt`
+and `fit_raman_modes` all evaluate it.
 
 ## `plotting` — returns handles, takes few parameters
 

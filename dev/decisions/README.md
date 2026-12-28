@@ -133,7 +133,7 @@ Ordered by number, which is allocation order — see the `Date` column for chron
 | [0032](0032-converted-files-land-in-a-processed-folder.md) | Converted files land in a `processed/` folder | 2026-08-21 | Superseded by 0034 (name only) |
 | [0033](0033-a-trpl-directory-converts-only-when-named.md) | A TRPL directory converts only when it is named | 2026-08-21 | Accepted |
 | [0034](0034-converted-files-land-in-a-converted-folder.md) | Converted files land in a `converted/` folder, not `processed/` | 2026-08-21 | Accepted · §2 extended by 0036 |
-| [0035](0035-out-is-an-output-root-and-the-tree-is-mirrored.md) | `out=` is an output root, and the tree is mirrored beneath it | 2026-08-21 | Accepted |
+| [0035](0035-out-is-an-output-root-and-the-tree-is-mirrored.md) | `out=` is an output root, and the tree is mirrored beneath it | 2026-08-21 | Accepted · §5 amended by 0044 |
 | [0036](0036-the-default-root-comes-from-the-folder-you-named.md) | The default output root comes from the folder you named; `from_raw=` opts into searching | 2026-08-21 | Accepted |
 | [0037](0037-beside-is-shorthand-not-a-placement-rule.md) | `beside=` is shorthand for one `out=`, not a third placement rule | 2026-08-22 | Accepted |
 | [0038](0038-the-spectral-machinery-is-not-per-instrument.md) | A sweep of spectra gets its own base, and it has no `__init__` | 2026-08-26 | Accepted |
@@ -141,5 +141,17 @@ Ordered by number, which is allocation order — see the `Date` column for chron
 | [0040](0040-reference-hdf5-has-a-schema.md) | Reference HDF5 files use a versioned schema with three layouts | 2026-09-17 | Accepted |
 | [0041](0041-a-micrograph-reads-its-own-label.md) | A micrograph reads its magnification from its own label, and an override restates the wrong label | 2026-10-28 | Accepted |
 | [0042](0042-a-micrograph-crop-is-numpy-slices.md) | A micrograph is cropped with one `(rows, columns)` pair of slices | 2026-11-26 | Accepted |
+| [0043](0043-a-contrast-takes-its-background-off-both-spectra.md) | A contrast takes its background off both spectra | 2026-12-27 | Accepted · point 3 superseded by 0049 |
+| [0044](0044-only-a-known-suffix-makes-out-a-filename.md) | Only a suffix the converter writes makes `out=` a filename | 2026-12-27 | Accepted |
+| [0045](0045-the-cloud-analysis-uses-the-region-the-image-declares.md) | The cloud analysis uses the background region the image declares | 2026-12-27 | Accepted |
+| [0046](0046-a-map-refuses-a-sweep-that-turns-back.md) | A spectral map refuses a sweep that turns back on itself | 2026-12-27 | Accepted · amended by 0052 |
+| [0047](0047-a-raman-map-knows-its-own-extent.md) | A Raman map supplies its own `extent` | 2026-12-27 | Accepted |
+| [0048](0048-the-minmax-slope-method-is-removed.md) | The min/max slope method is removed | 2026-12-28 | Accepted |
+| [0049](0049-a-measured-background-belongs-to-one-exposure.md) | A measured background belongs to one exposure | 2026-12-28 | Accepted |
+| [0050](0050-a-difference-in-light-power-warns.md) | A difference in light power between sample and reference warns | 2026-12-28 | Accepted |
+| [0051](0051-the-scatter-sets-the-error-of-a-line.md) | The scatter of the points sets the error of a fitted line | 2026-12-28 | Accepted · point 4 amended by 0054 |
+| [0052](0052-the-largest-step-says-a-sweep-turned-back.md) | The largest step decides whether a sweep turned back | 2026-12-28 | Accepted · amended by 0053 |
+| [0053](0053-a-map-allows-a-retreat-of-5-percent.md) | A map allows a retreat of 5% of the travel | 2026-12-28 | Accepted |
+| [0054](0054-three-error-bars-before-a-point-is-left-out.md) | Three points need an error bar before the ones without are left out | 2026-12-28 | Accepted |
 
 This table is the one mutable part of the folder.

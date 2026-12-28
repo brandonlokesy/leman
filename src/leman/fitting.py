@@ -11,13 +11,12 @@ the best-fit curve, and goodness-of-fit metrics.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import warnings
 
 import numpy as np
-from scipy.ndimage import convolve1d
 from scipy.optimize import curve_fit
-from scipy.signal import find_peaks
+from scipy.signal import find_peaks, peak_prominences
 
 from . import constants, processing
 from .constants import _x_axis_name_unit
@@ -50,6 +49,13 @@ class FitResult:
         Name of the model function used.
     converged : bool
         Whether ``curve_fit`` converged.
+    baseline : str or None
+        The baseline fitted under the peaks: ``"constant"``, ``"linear"`` or
+        ``"none"``. ``None`` where the result did not come from a fit.
+    bounds : tuple or None
+        ``(lower, upper)`` limits the parameters were held to, each one value per
+        entry of *params* and in the same order. ``None`` where the result did not
+        come from a fit.
     """
     params    : dict
     errors    : dict
@@ -58,7 +64,9 @@ class FitResult:
     residuals : np.ndarray
     r_squared : float
     model     : str
-    converged : bool = True
+    converged : bool  = True
+    baseline  : str   = None
+    bounds    : tuple = None
 
     def __repr__(self) -> str:
         lines = [f"FitResult [{self.model}]  R²={self.r_squared:.4f}"]
@@ -342,8 +350,15 @@ def _make_result(
     x           : np.ndarray,
     y           : np.ndarray,
     converged   : bool,
+    baseline    : str,
+    bounds      : tuple,
 ) -> FitResult:
-    """Build a FitResult from curve_fit outputs."""
+    """
+    Build a FitResult from curve_fit outputs.
+
+    *baseline* is the resolved key and *bounds* the pair ``curve_fit`` was given,
+    either side of which may be a scalar standing for every parameter.
+    """
     perr  = np.sqrt(np.diag(pcov)) if pcov is not None else np.full(len(popt), np.nan)
     y_fit = model_fn(x, *popt)
     return FitResult(
@@ -355,6 +370,10 @@ def _make_result(
         r_squared = _r_squared(y, y_fit),
         model     = model_name,
         converged = converged,
+        baseline  = baseline,
+        bounds    = tuple(np.broadcast_to(np.asarray(side, dtype=float),
+                                          (len(popt),)).copy()
+                          for side in bounds),
     )
 
 
@@ -400,7 +419,7 @@ def _fit_single_peak(
         warnings.warn(f"{label} fit did not converge.")
 
     return _make_result(label, model_fn, param_names,
-                        popt, pcov, x, y, converged)
+                        popt, pcov, x, y, converged, key, bounds)
 
 
 # ---------------------------------------------------------------------------
@@ -544,6 +563,45 @@ def fit_voigt(
                              peak_names=_VOIGT_PARAM_NAMES)
 
 
+def _seed_positions(y: np.ndarray, n_peaks, peak_kwargs) -> np.ndarray:
+    """
+    Indices of the peaks an unseeded multi-peak fit starts from.
+
+    Ranked by prominence, the height above the higher of the two dips either side,
+    rather than by height: every noise maximum on the flank of a tall peak is higher
+    than a separate weaker peak, but none of them stands out from the flank.
+    """
+    peaks, _ = find_peaks(y, **{"height": y.max() * 0.1, **(peak_kwargs or {})})
+    if n_peaks is None:
+        return peaks
+    ranked = np.argsort(peak_prominences(y, peaks)[0])[::-1]
+    return peaks[ranked[:n_peaks]]
+
+
+# The line shapes a sweep can be tracked with: the fitter, and the integral of the
+# same shape, kept together so an area is never worked out for a peak that was not
+# the one fitted.
+_SWEEP_MODELS = {
+    "lorentzian": (fit_lorentzian, lorentzian_area),
+    "gaussian":   (fit_gaussian,   gaussian_area),
+}
+
+
+def _sweep_model(model, *, what: str) -> tuple:
+    """
+    ``(fitter, area function)`` for a *model* name, refusing any other.
+
+    *what* names the caller in the message.
+    """
+    try:
+        return _SWEEP_MODELS[model]
+    except (KeyError, TypeError):
+        raise ValueError(
+            f"{what}: model={model!r} is not recognised. "
+            f"Choose from {tuple(_SWEEP_MODELS)}."
+        ) from None
+
+
 def fit_multi_lorentzian(
     x           : np.ndarray,
     y           : np.ndarray,
@@ -560,7 +618,10 @@ def fit_multi_lorentzian(
     ----------
     x, y : array-like
     n_peaks : int, optional
-        Number of peaks. Inferred from ``p0`` length if not given.
+        Number of peaks. Inferred from ``p0`` length if not given. With
+        automatic detection, the *n_peaks* that stand out most from what
+        surrounds them (``scipy.signal.peak_prominences``) are kept, most
+        prominent first.
     p0 : list of (amp, center, fwhm) per peak, optional
         If ``None``, peaks are found automatically via
         ``scipy.signal.find_peaks``. The baseline is seeded automatically;
@@ -571,7 +632,8 @@ def fit_multi_lorentzian(
         peak parameters alone are extended with unbounded baseline entries.
     peak_kwargs : dict, optional
         Extra kwargs forwarded to ``scipy.signal.find_peaks`` during
-        automatic peak detection.
+        automatic peak detection. ``height`` defaults to a tenth of the
+        highest count.
     baseline : {"constant", "linear", "none"}
         Baseline added to the summed peaks — see :func:`fit_lorentzian`.
         Overlapping wings make the baseline harder to separate here than in
@@ -592,13 +654,8 @@ def fit_multi_lorentzian(
     base_p0, level = _baseline_p0(key, x, y)
 
     if p0 is None:
-        pk_kw = peak_kwargs or {}
-        peaks, _ = find_peaks(y, height=y.max() * 0.1, **pk_kw)
-        if n_peaks is not None:
-            order = np.argsort(y[peaks])[::-1]
-            peaks = peaks[order[:n_peaks]]
         p0 = []
-        for pk in peaks:
+        for pk in _seed_positions(y, n_peaks, peak_kwargs):
             # Height above the pedestal, not above zero.
             amp = float(y[pk]) - level
             if not np.isfinite(amp) or amp <= 0:
@@ -639,7 +696,7 @@ def fit_multi_lorentzian(
         warnings.warn(f"{label} fit did not converge.")
 
     return _make_result(label, model_fn, param_names,
-                        popt, pcov, x, y, converged)
+                        popt, pcov, x, y, converged, key, bounds)
 
 
 def fit_multi_voigt(
@@ -665,7 +722,8 @@ def fit_multi_voigt(
     ----------
     x, y : array-like
     n_peaks : int, optional
-        Number of peaks. Inferred from ``p0`` length if not given.
+        Number of peaks. Inferred from ``p0`` length if not given. With
+        automatic detection, chosen as in :func:`fit_multi_lorentzian`.
     p0 : list of (amp, center, fwhm_g, fwhm_l) per peak, optional
         If ``None``, peaks are found automatically via
         ``scipy.signal.find_peaks``, with the Gaussian and Lorentzian widths
@@ -680,7 +738,8 @@ def fit_multi_voigt(
         peak parameters alone are extended with unbounded baseline entries.
     peak_kwargs : dict, optional
         Extra kwargs forwarded to ``scipy.signal.find_peaks`` during
-        automatic peak detection.
+        automatic peak detection. ``height`` defaults to a tenth of the
+        highest count.
     baseline : {"constant", "linear", "none"}
         As :func:`fit_multi_lorentzian`.
 
@@ -710,13 +769,8 @@ def fit_multi_voigt(
     base_p0, level = _baseline_p0(key, x, y)
 
     if p0 is None:
-        pk_kw = peak_kwargs or {}
-        peaks, _ = find_peaks(y, height=y.max() * 0.1, **pk_kw)
-        if n_peaks is not None:
-            order = np.argsort(y[peaks])[::-1]
-            peaks = peaks[order[:n_peaks]]
         p0 = []
-        for pk in peaks:
+        for pk in _seed_positions(y, n_peaks, peak_kwargs):
             # Height above the pedestal, not above zero.
             amp = float(y[pk]) - level
             if not np.isfinite(amp) or amp <= 0:
@@ -757,7 +811,7 @@ def fit_multi_voigt(
         warnings.warn(f"{label} fit did not converge.")
 
     return _make_result(label, model_fn, param_names,
-                        popt, pcov, x, y, converged)
+                        popt, pcov, x, y, converged, key, bounds)
 
 
 def locate_residual_peak(result: FitResult, search_range: tuple) -> tuple:
@@ -835,6 +889,10 @@ def find_extra_peaks(
     it covers a fit missing one more feature or several without knowing the
     count ahead of time.
 
+    Every refit keeps *base_result*'s baseline and the limits its parameters were
+    held to, so a peak confined to a window around a known position stays in it. An
+    added peak may sit anywhere in the data's range.
+
     Parameters
     ----------
     x, y : array-like
@@ -900,7 +958,16 @@ def find_extra_peaks(
                result.params[f"fwhm_g_{i}"], result.params[f"fwhm_l_{i}"])
               for i in range(n)]
         p0.append((peak_h, peak_x, span / 20, span / 20))
-        result = fit_multi_voigt(x, y, p0=p0)
+
+        # The previous limits with the new peak's inserted after the other peaks and
+        # ahead of the baseline, which is the order the parameters are in.
+        bounds = None
+        if result.bounds is not None:
+            new    = ((0.0, x.min(), 0.0, 0.0), (np.inf, x.max(), span, span))
+            bounds = tuple(np.insert(side, 4 * n, extra).tolist()
+                           for side, extra in zip(result.bounds, new))
+        result = fit_multi_voigt(x, y, p0=p0, bounds=bounds,
+                                 baseline=result.baseline or "constant")
 
     return result
 
@@ -921,7 +988,8 @@ def extract_fit_param_map(
     necessarily has the requested mode at all (a monolayer pixel has no
     B₂g). A missing key is left ``NaN`` rather than raising, so
     :func:`plotting.plot_image` renders it as "not computed here", not
-    "computed and found to be zero".
+    "computed and found to be zero". So is a fit that did not converge: what
+    it holds is the guess it started from.
 
     Parameters
     ----------
@@ -954,7 +1022,7 @@ def extract_fit_param_map(
             if only_label is not None and label_grid[iy, ix] != only_label:
                 continue
             result = results_grid[iy, ix]
-            if key in result.params:
+            if result.converged and key in result.params:
                 arr[iy, ix] = result.params[key]
     return arr
 
@@ -1261,8 +1329,8 @@ def fit_scan_peak(
     Raises
     ------
     ValueError
-        If *x_axis* is not ``"energy"`` or ``"wavelength"``; if *x_range* selects
-        no point of that axis, the message giving the axis's span; or if it
+        If *x_axis* is not ``"energy"`` or ``"wavelength"``; if *model* is not one
+        of the names above; if *x_range* selects no point of that axis, the message giving the axis's span; or if it
         selects fewer points than the model has free parameters.
 
     Warns
@@ -1304,7 +1372,7 @@ def _fit_scan_peak(
     # layer; the two accessors are reachable without that.
     spectra = (scan.best_energy_spectra if x_axis == "energy"
                else scan.best_spectra)
-    fit_fn  = fit_lorentzian if model == "lorentzian" else fit_gaussian
+    fit_fn, _ = _sweep_model(model, what="fit_scan_peak()")
 
     key, base_names, _ = _resolve_baseline(baseline)
     label      = _model_label(model, key)
@@ -1484,7 +1552,8 @@ def build_irf_kernel(
     -------
     np.ndarray
         Kernel of length ``ceil(window_before/dt) + ceil(window_after/dt) + 1``,
-        centered on the IRF peak, normalized to unit sum.
+        normalized to unit sum.  Its highest sample is the IRF peak and stands for
+        zero delay; it is not the middle one unless the two windows are equal.
     """
     time, counts = np.asarray(time, float), np.asarray(counts, float)
     baseline = np.median(counts)
@@ -1504,24 +1573,36 @@ def _build_lifetime_dictionary(
     kernel   : np.ndarray,
 ) -> np.ndarray:
     """
-    Design matrix for :func:`fit_sparse_lifetime`.
+    Design matrix for :func:`fit_sparse_lifetime`, shape ``(n_t, n_tau)``.
 
     Column i is ``exp(-t/tau_i)`` for ``t >= 0`` (zero before that — the
     exponential switches on at the pulse), convolved with *kernel* and
     rescaled to unit peak height so that every column contributes on the
     same amplitude scale regardless of *tau_i*.
 
-    ``scipy.ndimage.convolve1d`` centers the kernel on each output sample;
-    unlike ``np.convolve(..., mode="full")[:n]``, this introduces no spurious
-    time shift, which matters because that shift would otherwise be
-    degenerate with (and bias) the fitted lifetimes themselves.
+    Zero delay is the kernel's highest sample, wherever in the kernel that is.  A
+    routine that takes the middle sample instead moves every column by the difference,
+    which the fit then absorbs into the lifetimes.
     """
-    # (n_t, n_tau): one IRF-convolved exponential column per candidate lifetime.
-    n = len(t)
-    X = np.zeros((n, len(tau_grid)))
-    for i, tau in enumerate(tau_grid):
-        decay = np.where(t >= 0, np.exp(-t / tau), 0.0)
-        X[:, i] = convolve1d(decay, kernel, mode="constant", cval=0.0)
+    n, peak = len(t), int(np.argmax(kernel))
+    after   = len(kernel) - 1 - peak               # kernel samples behind the peak
+
+    # The exponentials are evaluated past both ends of the window, by the reach of the
+    # kernel on each side.  Stopped at the window, the columns would be convolved with
+    # zeros there and droop towards an edge where the measured decay does not.
+    dt     = float(np.median(np.diff(t)))
+    t_wide = t[0] + dt * np.arange(-after, n + peak)              # (n_t + n_kernel - 1,)
+
+    # (n_t + n_kernel - 1, n_tau).  A negative time is replaced before the exponential
+    # is taken, since a short lifetime would overflow there.  The sample at the pulse
+    # itself may come out at -1e-17, and losing it would delay the onset by one bin.
+    decays = np.where(t_wide[:, None] >= -1e-6 * dt,
+                      np.exp(-np.clip(t_wide, 0, None)[:, None] / tau_grid), 0.0)
+
+    # "valid" keeps the n_t samples whose whole kernel lies on t_wide, and with the
+    # padding above, sample j of the result is at t[j].
+    X = np.column_stack([np.convolve(column, kernel, mode="valid")
+                         for column in decays.T])
     peak = X.max(axis=0)
     peak[peak == 0] = 1.0
     return X / peak
@@ -1588,7 +1669,8 @@ def fit_sparse_lifetime(
         Time axis, relative to the pulse arrival. Must already be
         pulse-relative (i.e. subtract the IRF peak time before calling) —
         the dictionary's exponentials are zero for ``t < 0``, so this is
-        what makes "before" vs. "after" the excitation meaningful.
+        what makes "before" vs. "after" the excitation meaningful. Evenly
+        spaced.
     y : np.ndarray
         Counts to fit. Not normalized internally — normalize beforehand
         (e.g. with :func:`~leman.processing.normalise_minmax`,
@@ -1597,7 +1679,7 @@ def fit_sparse_lifetime(
         absolute intensities.
     irf_kernel : np.ndarray
         Convolution kernel from :func:`build_irf_kernel`, built with the same
-        sample spacing as *t*.
+        sample spacing as *t*. Its highest sample is taken as zero delay.
     tau_grid : np.ndarray, optional
         Candidate lifetimes. Built as *n_tau* log-spaced points across
         *tau_range* when not given explicitly; pass this directly to reuse
@@ -1760,11 +1842,21 @@ class DipoleResult:
     peak_model : str
         Lineshape model used to extract peak centers (e.g. ``"lorentzian"``).
     converged_mask : np.ndarray of bool
-        True for sweep points where the lineshape fit converged.
+        The sweep points behind the line: inside the field range, with a
+        lineshape fit that converged.  Where three or more of those have an
+        error bar, the ones without are left out.
     method : str
-        Linear-fit method used: ``"wls"``, ``"minmax"``, or ``"bootstrap"``.
+        Linear-fit method used: ``"wls"`` or ``"bootstrap"``.
     n_bootstrap : int or None
         Number of bootstrap iterations. ``None`` unless ``method="bootstrap"``.
+    reduced_chi2 : float
+        How far the points sit from the line compared with their own error bars:
+        the mean of ``((E - line) / peak_error)**2`` over the points less the two
+        fitted parameters. About 1 when the error bars account for the scatter,
+        above 1 when the points scatter by more. ``slope_err``, ``intercept_err``
+        and ``dipole_length_err`` follow the scatter, so they are its square root
+        times what the error bars alone would give. ``NaN`` when the peaks have no
+        error bars or only two points were fitted.
     """
     ef                    : np.ndarray
     peak_energies         : np.ndarray
@@ -1781,6 +1873,7 @@ class DipoleResult:
     converged_mask        : np.ndarray
     method                : str = "wls"
     n_bootstrap           : int = None   # only meaningful for method="bootstrap"
+    reduced_chi2          : float = np.nan
 
     def __repr__(self) -> str:
         method_str = self.method
@@ -1793,11 +1886,24 @@ class DipoleResult:
             f"  Slope dE/dF   : {self.slope:.4e} ± {self.slope_err:.2e} eV/(mV/nm)\n"
             f"  Intercept E₀  : {self.intercept:.4f} ± {self.intercept_err:.4f} eV\n"
             f"  R²            : {self.r_squared:.4f}\n"
+            f"  Reduced χ²    : {_chi2_text(self.reduced_chi2)}\n"
             f"  Peak model    : {self.peak_model}\n"
             f"  Method        : {method_str}\n"
-            f"  Sweep points  : {self.converged_mask.sum()} / {len(self.converged_mask)} converged"
+            f"  Sweep points  : {self.converged_mask.sum()} of {len(self.converged_mask)} used"
         )
 
+
+
+def _chi2_text(chi2: float) -> str:
+    """A reduced χ² for a ``__repr__``, saying what it did to the uncertainties."""
+    if not np.isfinite(chi2):
+        return "not available"
+    return f"{chi2:.3g} (uncertainties × {np.sqrt(chi2):.2g})"
+
+
+def _has_sigma(sigma: np.ndarray) -> np.ndarray:
+    """Which points carry an error bar that can weight them."""
+    return np.isfinite(sigma) & (sigma > 0)
 
 
 def _dipole_wls(
@@ -1808,126 +1914,40 @@ def _dipole_wls(
     """
     Weighted least squares (WLS / χ² minimisation) linear fit.
 
-    Each point is weighted by 1/σ², and ``absolute_sigma=True`` ensures
-    the covariance matrix has correct physical units so slope_err is a
-    genuine 1-sigma uncertainty in eV/(mV/nm).
+    Each point is weighted by 1/σ², and the uncertainties are the ones
+    :func:`scipy.optimize.curve_fit` gives by default (``absolute_sigma=False``):
+    the σ set the weights, and the scatter of the points about the line sets the
+    size.  That is the covariance of the σ alone times the reduced χ².
 
-    Points with NaN sigma are given a very large sigma (effectively zero
-    weight) so they don't influence the fit but don't cause it to fail.
-    Falls back to unweighted polyfit if curve_fit fails.
+    Every point is fitted alike when any of them has no σ.
 
     Returns
     -------
-    slope, slope_err, intercept, intercept_err
+    slope, slope_err, intercept, intercept_err, reduced_chi2
+        All but the slope and intercept are ``NaN`` when only two points were
+        fitted: a line passes through both, so there is no scatter to read.
+        ``reduced_chi2`` is ``NaN`` too when the points were fitted without a σ.
     """
-    # When all sigmas are NaN (e.g. argmax-tracked peaks with no per-point
-    # errors), omit sigma so curve_fit estimates covariance from residuals.
-    all_nan = not np.any(np.isfinite(sig_fit))
-    if all_nan:
-        try:
-            popt, pcov = curve_fit(_linear, ef_fit, E_fit)
-            slope, intercept         = popt
-            slope_err, intercept_err = np.sqrt(np.diag(pcov))
-        except (RuntimeError, ValueError):
-            warnings.warn("WLS fit failed; falling back to unweighted polyfit.")
-            slope, intercept         = np.polyfit(ef_fit, E_fit, 1)
-            slope_err = intercept_err = np.nan
-        return slope, slope_err, intercept, intercept_err
+    sigma = sig_fit if _has_sigma(sig_fit).all() else None
 
-    sig_safe = np.where(np.isfinite(sig_fit), sig_fit, 1e10)
     try:
-        popt, pcov = curve_fit(
-            _linear, ef_fit, E_fit,
-            sigma=sig_safe, absolute_sigma=True,
-        )
+        popt, pcov = curve_fit(_linear, ef_fit, E_fit, sigma=sigma,
+                               absolute_sigma=False)
         slope, intercept         = popt
         slope_err, intercept_err = np.sqrt(np.diag(pcov))
     except (RuntimeError, ValueError):
         warnings.warn("WLS fit failed; falling back to unweighted polyfit.")
         slope, intercept         = np.polyfit(ef_fit, E_fit, 1)
         slope_err = intercept_err = np.nan
-    return slope, slope_err, intercept, intercept_err
 
-
-def _dipole_minmax(
-    ef_fit  : np.ndarray,
-    E_fit   : np.ndarray,
-    sig_fit : np.ndarray,
-) -> tuple:
-    """
-    Min/max slope method (extremal fit).
-
-    Finds the steepest and shallowest lines still consistent with the
-    data by solving a linear program with per-point slack variables s_i ≥ 0:
-
-        minimise / maximise   slope
-        subject to            slope·F_i + intercept ≤ E_i + σ_i + s_i
-                              slope·F_i + intercept ≥ E_i - σ_i - s_i
-                              s_i ≥ 0  for all i
-
-    The slack terms penalise constraint violations so the LP is always
-    feasible. A large penalty (1e6) on Σ s_i discourages slack from being
-    used except where unavoidable (e.g. a point whose noise exceeds σ_i).
-
-    Points with NaN σ are skipped — they impose no constraint.
-
-    The best-fit slope and intercept come from an unweighted polyfit of
-    the valid points.
-
-    Returns
-    -------
-    slope, slope_err, intercept, intercept_err
-
-    Notes
-    -----
-    slope_err     = (slope_max - slope_min) / 2
-    intercept_err = (intercept_max - intercept_min) / 2
-    """
-    from scipy.optimize import linprog
-
-    finite = np.isfinite(sig_fit)
-    ef_v, E_v, sig_v = ef_fit[finite], E_fit[finite], sig_fit[finite]
-    n = len(ef_v)
-
-    if n < 2:
-        warnings.warn("minmax: fewer than 2 finite-error points; returning NaN errors.")
-        slope, intercept = np.polyfit(ef_fit, E_fit, 1)
-        return slope, np.nan, intercept, np.nan
-
-    # Variables: x = [slope, intercept, s_0, ..., s_{n-1}]
-    # Constraints (2n inequalities):
-    #   upper:  slope·F_i + intercept - s_i ≤  E_i + σ_i
-    #   lower: -slope·F_i - intercept - s_i ≤ -(E_i - σ_i)
-    A_ub = np.vstack([
-        np.hstack([np.column_stack([ ef_v,  np.ones(n)]), -np.eye(n)]),
-        np.hstack([np.column_stack([-ef_v, -np.ones(n)]), -np.eye(n)]),
-    ])
-    b_ub    = np.concatenate([E_v + sig_v, -(E_v - sig_v)])
-    bounds  = [(None, None), (None, None)] + [(0, None)] * n
-
-    slack_penalty = 1e6
-    slopes, intercepts = [], []
-    for sign in (+1, -1):   # maximise then minimise slope
-        c     = np.zeros(2 + n)
-        c[0]  = sign
-        c[2:] = slack_penalty
-        res = linprog(c=c, A_ub=A_ub, b_ub=b_ub, bounds=bounds, method="highs")
-        if res.success:
-            slopes.append(res.x[0])
-            intercepts.append(res.x[1])
-        else:
-            warnings.warn(f"minmax linprog did not converge (sign={sign:+d}).")
-            slopes.append(np.nan)
-            intercepts.append(np.nan)
-
-    slope_max, slope_min         = max(slopes), min(slopes)
-    intercept_max, intercept_min = max(intercepts), min(intercepts)
-
-    slope, intercept = np.polyfit(ef_v, E_v, 1)
-    slope_err        = (slope_max - slope_min) / 2.0
-    intercept_err    = (intercept_max - intercept_min) / 2.0
-
-    return slope, slope_err, intercept, intercept_err
+    dof  = ef_fit.size - 2                    # two parameters taken from the points
+    chi2 = np.nan
+    if dof < 1:
+        slope_err = intercept_err = np.nan    # curve_fit reports infinity here
+    elif sigma is not None:
+        residuals = E_fit - _linear(ef_fit, slope, intercept)
+        chi2      = float(np.sum((residuals / sigma) ** 2) / dof)
+    return slope, slope_err, intercept, intercept_err, chi2
 
 
 def _dipole_bootstrap(
@@ -1940,19 +1960,18 @@ def _dipole_bootstrap(
     """
     Bootstrap resampling of the linear slope.
 
-    For each iteration, each energy point is perturbed by a Gaussian
-    draw scaled by its 1-sigma uncertainty:
+    For each iteration, each energy point is perturbed by a Gaussian draw
+    scaled by its 1-sigma uncertainty, widened or narrowed to the scatter the
+    points really have about the line:
 
-        E'_i = E_i + ε_i,   ε_i ~ N(0, σ_i)
+        E'_i = E_i + ε_i,   ε_i ~ N(0, σ_i·√χ²ᵣ)
 
     A weighted least squares line is then fitted to the perturbed dataset.
     The slope uncertainty is the standard deviation of the resulting slope
     distribution. The best-fit slope and intercept come from a single WLS
     fit to the unperturbed data.
 
-    Points with NaN σ receive zero perturbation (their uncertainty is
-    unknown, so they are kept fixed) and very large sigma in the WLS
-    weight (effectively zero weight).
+    Points without a σ are treated as in :func:`_dipole_wls`.
 
     Parameters
     ----------
@@ -1964,51 +1983,39 @@ def _dipole_bootstrap(
 
     Returns
     -------
-    slope, slope_err, intercept, intercept_err
+    slope, slope_err, intercept, intercept_err, reduced_chi2
     """
     if rng is None:
         rng = np.random.default_rng()
 
-    slope, _, intercept, _ = _dipole_wls(ef_fit, E_fit, sig_fit)
+    slope, slope_err, intercept, intercept_err, chi2 = _dipole_wls(
+        ef_fit, E_fit, sig_fit)
+    if not np.isfinite(slope_err):
+        # Two points, or a fit that failed: there is no scatter to draw from.
+        return slope, slope_err, intercept, intercept_err, chi2
 
-    all_nan = not np.any(np.isfinite(sig_fit))
+    if _has_sigma(sig_fit).all():
+        sigma  = sig_fit
+        spread = sigma * np.sqrt(chi2)
+    else:
+        # No per-point errors: perturb every point by the residual scatter and fit
+        # unweighted.  Two parameters came out of the residuals, so n - 2 are left.
+        sigma  = None
+        spread = np.std(E_fit - _linear(ef_fit, slope, intercept), ddof=2)
 
     boot_slopes     = np.empty(n_bootstrap)
     boot_intercepts = np.empty(n_bootstrap)
+    for i in range(n_bootstrap):
+        E_perturbed = E_fit + rng.normal(0.0, spread, size=E_fit.size)
+        try:
+            popt, _ = curve_fit(_linear, ef_fit, E_perturbed, sigma=sigma)
+            boot_slopes[i], boot_intercepts[i] = popt
+        except (RuntimeError, ValueError):
+            boot_slopes[i]     = np.nan
+            boot_intercepts[i] = np.nan
 
-    if all_nan:
-        # No per-point errors — perturb by the residual scatter and fit
-        # unweighted, so the bootstrap distribution reflects the data's own
-        # noise level.
-        residuals = E_fit - (slope * ef_fit + intercept)
-        residual_std = float(np.std(residuals, ddof=1)) if len(residuals) > 2 else 0.0
-        for i in range(n_bootstrap):
-            E_perturbed = E_fit + rng.normal(0.0, residual_std, size=len(E_fit))
-            try:
-                popt, _ = curve_fit(_linear, ef_fit, E_perturbed)
-                boot_slopes[i], boot_intercepts[i] = popt
-            except (RuntimeError, ValueError):
-                boot_slopes[i]     = np.nan
-                boot_intercepts[i] = np.nan
-    else:
-        sig_perturb = np.where(np.isfinite(sig_fit), sig_fit, 0.0)
-        sig_wls     = np.where(np.isfinite(sig_fit), sig_fit, 1e10)
-        for i in range(n_bootstrap):
-            E_perturbed = E_fit + rng.normal(0.0, sig_perturb)
-            try:
-                popt, _ = curve_fit(
-                    _linear, ef_fit, E_perturbed,
-                    sigma=sig_wls, absolute_sigma=True,
-                )
-                boot_slopes[i], boot_intercepts[i] = popt
-            except (RuntimeError, ValueError):
-                boot_slopes[i]     = np.nan
-                boot_intercepts[i] = np.nan
-
-    slope_err     = np.nanstd(boot_slopes)
-    intercept_err = np.nanstd(boot_intercepts)
-
-    return slope, slope_err, intercept, intercept_err
+    return (slope, np.nanstd(boot_slopes), intercept, np.nanstd(boot_intercepts),
+            chi2)
 
 
 def extract_dipole_length(
@@ -2047,7 +2054,10 @@ def extract_dipole_length(
     ----------
     scan : ACSpectralSweep
         Must have ``ef`` set (requires a
-        :class:`~leman.loaders.DeviceGeometry`).
+        :class:`~leman.loaders.DeviceGeometry`).  The line is fitted against
+        ``ef`` whichever quantity the scan's sweep axis was declared as.  A nest
+        is refused; use :func:`extract_dipole_lengths` with *index_ranges* that
+        each cover one line of it.
     x_range : tuple of (E_min, E_max) in eV, optional
         Spectral window for the lineshape fit. Strongly recommended to
         zoom in on the exciton of interest.
@@ -2056,27 +2066,31 @@ def extract_dipole_length(
         homogeneously broadened excitons.
     ef_range : tuple of (F_min, F_max) in mV/nm, optional
         Restrict the linear fit to this field range.
-    method : {"wls", "minmax", "bootstrap"}
+    method : {"wls", "bootstrap"}
         Linear-fit method used to extract the slope and its uncertainty:
 
         ``"wls"``
             Weighted least squares (χ² minimisation). Each point is
             weighted by 1/σ². The slope uncertainty comes from the
-            covariance matrix with ``absolute_sigma=True``. Statistically
-            optimal when the σ_i are accurate and errors are Gaussian.
-
-        ``"minmax"``
-            Extremal fit (min/max slope). Finds the steepest and
-            shallowest lines still consistent with all error bars via a
-            linear program. The uncertainty is half the range between
-            these extremes. Conservative and visually intuitive — the two
-            extreme lines can be overlaid directly on the Stark-shift plot.
+            covariance matrix. Statistically optimal when the σ_i are right
+            relative to each other and errors are Gaussian.
 
         ``"bootstrap"``
             Bootstrap resampling. Perturbs each E_i by a Gaussian draw
-            scaled by σ_i, refits the slope n_bootstrap times, and
+            scaled by σ_i·√χ²ᵣ, refits the slope n_bootstrap times, and
             reports the standard deviation of the slope distribution.
             Makes no assumptions beyond Gaussian per-point errors.
+
+        σ_i is the uncertainty of one lineshape fit, set by the noise of that
+        spectrum. Peak centres usually scatter about the line by more, since a
+        lineshape is only approximate and a sample drifts. With either method
+        σ_i therefore sets only the weight of a point, and the distances of the
+        points from the line set the size of the uncertainty, as
+        :func:`scipy.optimize.curve_fit` does by default. The reduced χ² is
+        returned beside it (:attr:`DipoleResult.reduced_chi2`): a large value says
+        that a straight line may not describe the points, so look at them before
+        quoting the length. Two points leave no distance to measure, and the
+        uncertainty is then ``NaN``.
 
     n_bootstrap : int
         Number of bootstrap iterations. Only used when
@@ -2104,23 +2118,23 @@ def extract_dipole_length(
     Raises
     ------
     ValueError
-        If ``scan.ef`` is ``None``, fewer than 2 usable sweep points remain,
-        *method* is not recognised, or *x_range* selects no point of the energy
-        axis.
+        If ``scan.ef`` is ``None``, the scan is a nest, fewer than 2 sweep points
+        in *ef_range* have a lineshape fit that converged,
+        *method* or *model* is not recognised, or *x_range* selects no point of
+        the energy axis.
 
     Warns
     -----
     UserWarning
         When a bound of *x_range* lies beyond the end of the energy axis, so the
-        window fitted is narrower than the one asked for.
+        window fitted is narrower than the one asked for.  And when the line was not
+        fitted to every sweep point of the field range, naming the points; see
+        :func:`extract_dipole_lengths`.
 
     Examples
     --------
     >>> # Default: weighted least squares
     >>> result = extract_dipole_length(scan, x_range=(1.30, 1.42))
-
-    >>> # Min/max slope (conservative, visually intuitive)
-    >>> result = extract_dipole_length(scan, x_range=(1.30, 1.42), method="minmax")
 
     >>> # Bootstrap with fixed seed for reproducibility
     >>> result = extract_dipole_length(
@@ -2130,16 +2144,34 @@ def extract_dipole_length(
     ... )
     >>> print(result)
     """
-    active_range = ef_range
-
+    if getattr(scan, "ef", None) is None:
+        raise ValueError(
+            "extract_dipole_length(): scan.ef is None, so there is no field to fit "
+            "against. Load the scan with a DeviceGeometry (geometry=) and with gates=."
+        )
     track = track_peak_energies(
         scan, method="fit", x_range=x_range,
         model=model, baseline=baseline,
         _stacklevel=5,
     )
+    # The track carries the scan's declared axis, which on a gate sweep is a voltage.
+    ef    = np.asarray(scan.ef, dtype=float)
+    track = replace(track, sweep_values=ef, sweep_label=r"$E_F$", sweep_unit="mV/nm",
+                    sweep_type="electric_field")
 
-    if active_range is not None:
-        ef_ranges    = [active_range]
+    in_range = np.isfinite(ef)
+    if ef_range is not None:
+        in_range &= (ef >= min(ef_range)) & (ef <= max(ef_range))
+    n_fitted = int((in_range & track.converged).sum())
+    if in_range.sum() >= 2 > n_fitted:
+        raise ValueError(
+            f"extract_dipole_length(): the lineshape fit converged at {n_fitted} of the "
+            f"{int(in_range.sum())} sweep points in the field range; a line needs at "
+            f"least 2. Check x_range= and model= against one of the spectra."
+        )
+
+    if ef_range is not None:
+        ef_ranges    = [ef_range]
         index_ranges = None
     else:
         ef_ranges    = None
@@ -2148,6 +2180,7 @@ def extract_dipole_length(
     result = extract_dipole_lengths(
         track, ef_ranges=ef_ranges, index_ranges=index_ranges,
         fit_method=method, n_bootstrap=n_bootstrap, rng=rng,
+        _stacklevel=4,
     )
     return result.segments[0]
 
@@ -2179,7 +2212,8 @@ class PeakTrack:
         Unit string for the sweep axis (e.g. ``"mV/nm"``, ``"µW"``,
         ``""``).
     peak_energies   : np.ndarray
-        Peak energy at each sweep point (eV).
+        Peak energy at each sweep point (eV).  ``NaN``, like the amplitude,
+        error and area, where the peak was not found.
     peak_amplitudes : np.ndarray
         Peak intensity at each sweep point (detector counts).
         For ``method="argmax"`` this is the spectral maximum within the
@@ -2198,6 +2232,11 @@ class PeakTrack:
         ``peak_amplitudes``, is proportional to the emitted photon number
         when the linewidth changes across the sweep.  ``None`` when the
         tracking method has no lineshape (``"argmax"``).
+    sweep_type      : str or None
+        The scan's own name for its sweep axis (``"power"``, ``"index"``, a
+        parameter row, …), or ``None`` where the track was not made from a scan.
+    nesting         : SweepNesting or None
+        The scan's declared nest.  ``None`` when the sweep is flat.
     """
     sweep_values    : np.ndarray
     sweep_label     : str
@@ -2208,6 +2247,8 @@ class PeakTrack:
     converged       : np.ndarray
     method          : str
     peak_areas      : np.ndarray = None
+    sweep_type      : str = None
+    nesting         : object = None
 
     def __repr__(self) -> str:
         n = len(self.peak_energies)
@@ -2224,6 +2265,17 @@ class PeakTrack:
             f"  Peak range    : {lo:.4f} – {hi:.4f} eV\n"
             f"  Converged     : {self.converged.sum()} / {n}"
         )
+
+
+def _sweep_fields(scan) -> dict:
+    """What a :class:`PeakTrack` records about the sweep of the scan it came from."""
+    return {
+        "sweep_values": scan.sweep_axis,
+        "sweep_label" : scan.sweep_label,
+        "sweep_unit"  : scan.sweep_unit,
+        "sweep_type"  : getattr(scan, "sweep_type", None),
+        "nesting"     : getattr(scan, "nesting", None),
+    }
 
 
 def track_peak_energies(
@@ -2274,8 +2326,9 @@ def track_peak_energies(
     Raises
     ------
     ValueError
-        If *method* is not recognised, the scan lacks the required
-        attributes, or *x_range* selects no pixel.
+        If *method* is not recognised, *model* is not recognised with
+        ``method="fit"``, the scan lacks the required attributes, or *x_range*
+        selects no pixel.
     """
     _METHODS = ("argmax", "fit")
     if method not in _METHODS:
@@ -2290,35 +2343,33 @@ def track_peak_energies(
                 f"ACSpectralSweep, BTSpectralSweep, or similar."
             )
 
-    sweep_values = scan.sweep_axis
-    sweep_label  = scan.sweep_label
-    sweep_unit   = scan.sweep_unit
-
     if method == "fit":
         results = _fit_scan_peak(
             scan, x_axis="energy", x_range=x_range,
             model=model, sweep_mask=None, baseline=baseline,
             stacklevel=_stacklevel,
         )
-        peak_energies   = np.array([r.params["center"] for r in results])
-        peak_amplitudes = np.array([r.params["amplitude"] for r in results])
-        peak_errors     = np.array([r.errors["center"] for r in results])
-        converged       = np.array([r.converged for r in results])
+        converged = np.array([r.converged for r in results])
+
+        # One value per sweep point, NaN where the fit did not converge: the
+        # parameters are then the guess it started from, which reads as a peak.
+        def per_point(value):
+            return np.array([value(r) if r.converged else np.nan for r in results])
+
+        peak_energies   = per_point(lambda r: r.params["center"])
+        peak_amplitudes = per_point(lambda r: r.params["amplitude"])
+        peak_errors     = per_point(lambda r: r.errors["center"])
         method_label    = _model_label(
             model, _resolve_baseline(baseline)[0],
         )
-        area_fn = gaussian_area if model == "gaussian" else lorentzian_area
-        peak_areas = np.array([
-            area_fn(r.params["amplitude"], r.params["fwhm"])
-            if "fwhm" in r.params else np.nan
-            for r in results
-        ])
-        peak_areas[~converged] = np.nan
+        _, area_fn = _sweep_model(model, what="track_peak_energies()")
+        # Both shapes depend on the width squared, so a fit may settle on a negative
+        # one with the same curve; the area must not take its sign.
+        peak_areas = per_point(
+            lambda r: area_fn(r.params["amplitude"], abs(r.params["fwhm"])))
 
         return PeakTrack(
-            sweep_values    = sweep_values,
-            sweep_label     = sweep_label,
-            sweep_unit      = sweep_unit,
+            **_sweep_fields(scan),
             peak_energies   = peak_energies,
             peak_amplitudes = peak_amplitudes,
             peak_errors     = peak_errors,
@@ -2350,9 +2401,7 @@ def track_peak_energies(
     converged       = np.ones(len(peak_energies), dtype=bool)
 
     return PeakTrack(
-        sweep_values    = sweep_values,
-        sweep_label     = sweep_label,
-        sweep_unit      = sweep_unit,
+        **_sweep_fields(scan),
         peak_energies   = peak_energies,
         peak_amplitudes = peak_amplitudes,
         peak_errors     = peak_errors,
@@ -2517,6 +2566,32 @@ def _resolve_sweep_ranges(
     return masks
 
 
+def _refuse_mixed_nest(nesting, masks: list) -> None:
+    """
+    Refuse a range that runs across the lines of a nest.
+
+    The points along one line of a nest differ in one quantity.  Taken across lines
+    they differ in two, and a line fitted through them has a slope that belongs to
+    neither.  *masks* are the boolean ranges, shape ``(n_sweeps,)`` each.
+    """
+    if nesting is None:
+        return
+    for i, mask in enumerate(masks):
+        # The fast axis runs to completion inside each step of the slow one, so a
+        # flat index splits into (line along fast, position on it).
+        slow, fast = np.divmod(np.flatnonzero(mask), nesting.n_fast)
+        if np.unique(slow).size > 1 and np.unique(fast).size > 1:
+            raise ValueError(
+                f"Range {i} takes in {mask.sum()} points of a nest, "
+                f"{nesting.fast_label} ({nesting.n_fast}, fast) × "
+                f"{nesting.slow_label} ({nesting.n_slow}, slow), across which both "
+                f"quantities change; one line through them has no single meaning. "
+                f"Give index_ranges= that each stay on one line of the nest, e.g. "
+                f"(0, {nesting.n_fast - 1}) for the first, and load the scan with "
+                f"sweep= naming the quantity that changes along it."
+            )
+
+
 @dataclass
 class _LinearSegment:
     """Raw per-range linear fit result (private, converted by public wrappers)."""
@@ -2525,7 +2600,46 @@ class _LinearSegment:
     intercept     : float
     intercept_err : float
     r_squared     : float
-    mask          : np.ndarray
+    mask          : np.ndarray            # the sweep points of the range
+    used          : np.ndarray            # those of them the line was fitted to
+    reduced_chi2  : float = np.nan
+
+
+def _describe_points(points: np.ndarray, values: np.ndarray, unit: str) -> str:
+    """The marked sweep points as text, neighbours joined: ``3 (-35 mV/nm), 7 to 9 (…)``."""
+    index = np.flatnonzero(points)
+    # Cut wherever the next index is not the neighbour: one array per run.
+    runs  = np.split(index, np.flatnonzero(np.diff(index) > 1) + 1)
+    unit  = f" {unit}" if unit else ""
+    return ", ".join(
+        f"{run[0]} ({values[run[0]]:.4g}{unit})" if run.size == 1 else
+        f"{run[0]} to {run[-1]} ({values[run[0]]:.4g} to {values[run[-1]]:.4g}{unit})"
+        for run in runs
+    )
+
+
+def _warn_left_out(fits: list, track, *, stacklevel: int) -> None:
+    """
+    Name the sweep points of each range that its line was not fitted to, and why.
+
+    A range too short of points for a line has been warned about already.
+    """
+    located = np.isfinite(track.peak_energies) & np.isfinite(track.sweep_values)
+    for i, fit in enumerate(fits):
+        left_out = fit.mask & ~fit.used
+        if not left_out.any() or fit.used.sum() < 2:
+            continue
+        reasons = " ".join(
+            f"{why}: {_describe_points(points, track.sweep_values, track.sweep_unit)}."
+            for why, points in (("No peak energy", left_out & ~located),
+                                ("No error bar", left_out & located))
+            if points.any()
+        )
+        warnings.warn(
+            f"{int(left_out.sum())} of the {int(fit.mask.sum())} sweep points in range "
+            f"{i} were left out of the line fit. {reasons} Points are counted from 0.",
+            UserWarning, stacklevel=stacklevel,
+        )
 
 
 def _extract_linear_fits(
@@ -2542,6 +2656,7 @@ def _extract_linear_fits(
     param_name   : str = "coord_ranges",
     stacklevel   : int = 3,
     masks        : list = None,
+    nesting      = None,
 ) -> list:
     """
     Fit a line within each coordinate or index range.
@@ -2563,7 +2678,7 @@ def _extract_linear_fits(
     coord_ranges, index_ranges : list or None
         Passed to :func:`_resolve_sweep_ranges`.
     n_sweeps : int
-    fit_method : {"wls", "minmax", "bootstrap"}
+    fit_method : {"wls", "bootstrap"}
     n_bootstrap : int
     rng : np.random.Generator, optional
     unit : str
@@ -2578,12 +2693,15 @@ def _extract_linear_fits(
         transformed coordinate (e.g. log of the sweep) but the ranges are
         stated in the raw sweep coordinate: build the masks on the raw
         values, then fit the transformed ones.
+    nesting : SweepNesting, optional
+        The nest the sweep points belong to.  A range that leaves one line of
+        it is refused.
 
     Returns
     -------
     list of _LinearSegment
     """
-    _FIT_METHODS = ("wls", "minmax", "bootstrap")
+    _FIT_METHODS = ("wls", "bootstrap")
     if fit_method not in _FIT_METHODS:
         raise ValueError(
             f"fit_method={fit_method!r} is not recognised. "
@@ -2595,6 +2713,7 @@ def _extract_linear_fits(
             x_values, coord_ranges, index_ranges, n_sweeps,
             unit=unit, param_name=param_name,
         )
+    _refuse_mixed_nest(nesting, masks)
 
     segments = []
     for i, mask in enumerate(masks):
@@ -2606,6 +2725,17 @@ def _extract_linear_fits(
         # fits).  The mask is kept at its original size so it still
         # indexes the full sweep.
         finite = np.isfinite(x_fit) & np.isfinite(y_fit)
+
+        # Points without an error bar would carry no weight and still count as
+        # measurements, so they are left out where at least three others have one.
+        # A line passes through any two points, so two would hide a wrong slope.
+        weighted = finite & _has_sigma(sig_fit)
+        fitted   = weighted if weighted.sum() >= 3 else finite
+
+        # `fitted` runs over the points of the range; `used` over the whole sweep.
+        used       = np.zeros_like(mask)
+        used[mask] = fitted
+
         if finite.sum() < 2:
             warnings.warn(
                 f"Range {i} has only {finite.sum()} finite point(s) "
@@ -2615,22 +2745,18 @@ def _extract_linear_fits(
             segments.append(_LinearSegment(
                 slope=np.nan, slope_err=np.nan,
                 intercept=np.nan, intercept_err=np.nan,
-                r_squared=np.nan, mask=mask,
+                r_squared=np.nan, mask=mask, used=used,
             ))
             continue
-        x_fit, y_fit, sig_fit = x_fit[finite], y_fit[finite], sig_fit[finite]
+        x_fit, y_fit, sig_fit = x_fit[fitted], y_fit[fitted], sig_fit[fitted]
 
         try:
             if fit_method == "wls":
-                slope, slope_err, intercept, intercept_err = _dipole_wls(
-                    x_fit, y_fit, sig_fit,
-                )
-            elif fit_method == "minmax":
-                slope, slope_err, intercept, intercept_err = _dipole_minmax(
+                slope, slope_err, intercept, intercept_err, chi2 = _dipole_wls(
                     x_fit, y_fit, sig_fit,
                 )
             else:  # bootstrap
-                slope, slope_err, intercept, intercept_err = _dipole_bootstrap(
+                slope, slope_err, intercept, intercept_err, chi2 = _dipole_bootstrap(
                     x_fit, y_fit, sig_fit,
                     n_bootstrap=n_bootstrap, rng=rng,
                 )
@@ -2642,12 +2768,12 @@ def _extract_linear_fits(
                 UserWarning, stacklevel=stacklevel,
             )
             slope = slope_err = intercept = intercept_err = np.nan
-            r_squared = np.nan
+            r_squared = chi2 = np.nan
 
         segments.append(_LinearSegment(
             slope=slope, slope_err=slope_err,
             intercept=intercept, intercept_err=intercept_err,
-            r_squared=r_squared, mask=mask,
+            r_squared=r_squared, mask=mask, used=used, reduced_chi2=chi2,
         ))
 
     return segments
@@ -2660,9 +2786,8 @@ class MultiDipoleResult:
 
     Holds the shared :class:`PeakTrack` and one :class:`DipoleResult` per
     field range.  Each segment's ``DipoleResult`` carries the full peak
-    arrays; its ``converged_mask`` is the boolean mask selecting the sweep
-    points that belong to that range (not a convergence mask in the
-    lineshape-fitting sense).
+    arrays; its ``converged_mask`` selects the sweep points of that range that the
+    line was fitted to.
 
     Attributes
     ----------
@@ -2702,7 +2827,8 @@ class MultiDipoleResult:
                     f"d = {seg.dipole_length:.4f} ± "
                     f"{seg.dipole_length_err:.4f} nm  "
                     f"({seg.dipole_length_angstrom:.2f} Å)  "
-                    f"R² = {seg.r_squared:.4f}  [{tag}]"
+                    f"R² = {seg.r_squared:.4f}  "
+                    f"χ²ᵣ = {seg.reduced_chi2:.3g}  [{tag}]"
                 )
             else:
                 lines.append(f"  Segment {i} : fit failed  [{tag}]")
@@ -2718,6 +2844,8 @@ def extract_dipole_lengths(
     fit_method   : str   = "wls",
     n_bootstrap  : int   = 2000,
     rng          : np.random.Generator = None,
+    *,
+    _stacklevel  : int   = 3,
 ) -> MultiDipoleResult:
     """
     Extract dipole lengths from multiple linear regimes in a field sweep.
@@ -2748,7 +2876,7 @@ def extract_dipole_lengths(
     track_method : {"argmax"}
         Peak-tracking method, forwarded to :func:`track_peak_energies`
         when *source* is a scan.
-    fit_method : {"wls", "minmax", "bootstrap"}
+    fit_method : {"wls", "bootstrap"}
         Linear-fit method — see :func:`extract_dipole_length` for
         descriptions.
     n_bootstrap : int
@@ -2765,7 +2893,15 @@ def extract_dipole_lengths(
     ValueError
         If the sweep is not electric field (unit ``"mV/nm"``), both or
         neither range arguments are given, a range selects fewer than 2
-        points, or *fit_method* is not recognised.
+        points or, on a nest, does not stay on one line of it, or
+        *fit_method* is not recognised.
+
+    Warns
+    -----
+    UserWarning
+        When a line was not fitted to every sweep point of its range, naming the
+        points.  A point is left out when no peak energy was found for it, or when
+        it has no error bar and three or more of the others do.
 
     Examples
     --------
@@ -2812,7 +2948,9 @@ def extract_dipole_lengths(
         rng=rng,
         unit=track.sweep_unit,
         param_name="ef_ranges",
+        nesting=track.nesting,
     )
+    _warn_left_out(fits, track, stacklevel=_stacklevel)
 
     # --- Convert raw slopes to dipole lengths ---
     segments = []
@@ -2838,11 +2976,12 @@ def extract_dipole_lengths(
             ),
             r_squared              = seg.r_squared,
             peak_model             = track.method,
-            converged_mask         = seg.mask,
+            converged_mask         = seg.used & track.converged,
             method                 = fit_method,
             n_bootstrap            = (
                 n_bootstrap if fit_method == "bootstrap" else None
             ),
+            reduced_chi2           = seg.reduced_chi2,
         ))
 
     return MultiDipoleResult(
@@ -2991,7 +3130,7 @@ def extract_amplitude_scaling(
         :func:`track_peak_energies` when *source* is a scan.
     track_method : {"argmax", "fit"}
         Peak-tracking method, forwarded to :func:`track_peak_energies`.
-    fit_method : {"wls", "minmax", "bootstrap"}
+    fit_method : {"wls", "bootstrap"}
         Linear-fit method for the log-log regression.
     n_bootstrap : int
         Bootstrap iterations (only for ``fit_method="bootstrap"``).
@@ -3006,6 +3145,13 @@ def extract_amplitude_scaling(
     Returns
     -------
     AmplitudeScalingResult
+
+    Raises
+    ------
+    ValueError
+        If the scan's sweep axis is the point number, if both or neither range
+        arguments are given, if a range selects fewer than 2 points, or if the scan
+        is a nest and a range does not stay on one line of it.
     """
     _INTENSITIES = ("area", "height")
     if intensity not in _INTENSITIES:
@@ -3019,6 +3165,13 @@ def extract_amplitude_scaling(
     else:
         track = track_peak_energies(
             source, method=track_method, x_range=x_range,
+        )
+
+    if track.sweep_type == "index":
+        raise ValueError(
+            "extract_amplitude_scaling() fits a power law in the swept quantity, and "
+            "this scan's sweep axis is the point number. Load it with sweep= naming "
+            "what was swept, e.g. sweep='power'."
         )
 
     if intensity == "area" and track.peak_areas is None:
@@ -3081,6 +3234,7 @@ def extract_amplitude_scaling(
         unit=track.sweep_unit,
         param_name="coord_ranges",
         masks=masks,
+        nesting=track.nesting,
     )
 
     segments = [
@@ -3129,7 +3283,12 @@ class EnergyShiftSegment:
     r_squared     : float
         R² of the linear fit.
     mask          : np.ndarray of bool
-        Boolean mask selecting the sweep points in this range.
+        Boolean mask selecting the sweep points in this range.  Points the line was
+        not fitted to are included; the warning :func:`extract_energy_shift` gives
+        names them.
+    reduced_chi2  : float
+        Scatter of the points about the line against their own error bars; see
+        :class:`DipoleResult`.
     """
     slope         : float
     slope_err     : float
@@ -3137,11 +3296,13 @@ class EnergyShiftSegment:
     intercept_err : float
     r_squared     : float
     mask          : np.ndarray
+    reduced_chi2  : float = np.nan
 
     def __repr__(self) -> str:
         return (
             f"EnergyShiftSegment(slope={self.slope:.4e} "
-            f"± {self.slope_err:.2e}, R²={self.r_squared:.4f})"
+            f"± {self.slope_err:.2e}, R²={self.r_squared:.4f}, "
+            f"χ²ᵣ={self.reduced_chi2:.3g})"
         )
 
 
@@ -3184,7 +3345,8 @@ class EnergyShiftResult:
                 lines.append(
                     f"  Segment {i} : dE/d(sweep) = {seg.slope:.4e} ± "
                     f"{seg.slope_err:.2e}  "
-                    f"R² = {seg.r_squared:.4f}  [{tag}]"
+                    f"R² = {seg.r_squared:.4f}  "
+                    f"χ²ᵣ = {seg.reduced_chi2:.3g}  [{tag}]"
                 )
             else:
                 lines.append(f"  Segment {i} : fit failed  [{tag}]")
@@ -3220,7 +3382,7 @@ def extract_energy_shift(
         :func:`track_peak_energies` when *source* is a scan.
     track_method : {"argmax", "fit"}
         Peak-tracking method, forwarded to :func:`track_peak_energies`.
-    fit_method : {"wls", "minmax", "bootstrap"}
+    fit_method : {"wls", "bootstrap"}
         Linear-fit method.
     n_bootstrap : int
         Bootstrap iterations (only for ``fit_method="bootstrap"``).
@@ -3229,6 +3391,19 @@ def extract_energy_shift(
     Returns
     -------
     EnergyShiftResult
+
+    Raises
+    ------
+    ValueError
+        If both or neither range arguments are given, if a range selects fewer than
+        2 points, or if the scan is a nest and a range does not stay on one line of
+        it.
+
+    Warns
+    -----
+    UserWarning
+        When a line was not fitted to every sweep point of its range, naming the
+        points; see :func:`extract_dipole_lengths`.
     """
     if isinstance(source, PeakTrack):
         track = source
@@ -3249,13 +3424,16 @@ def extract_energy_shift(
         rng=rng,
         unit=track.sweep_unit,
         param_name="coord_ranges",
+        nesting=track.nesting,
     )
+    _warn_left_out(fits, track, stacklevel=3)
 
     segments = [
         EnergyShiftSegment(
             slope=seg.slope, slope_err=seg.slope_err,
             intercept=seg.intercept, intercept_err=seg.intercept_err,
             r_squared=seg.r_squared, mask=seg.mask,
+            reduced_chi2=seg.reduced_chi2,
         )
         for seg in fits
     ]
@@ -3548,16 +3726,10 @@ def track_multi_peak_energies(
                 UserWarning, stacklevel=2,
             )
 
-    sweep_values = scan.sweep_axis
-    sweep_label  = scan.sweep_label
-    sweep_unit   = scan.sweep_unit
-
     tracks = []
     for k in range(n_peaks):
         tracks.append(PeakTrack(
-            sweep_values    = sweep_values,
-            sweep_label     = sweep_label,
-            sweep_unit      = sweep_unit,
+            **_sweep_fields(scan),
             peak_energies   = all_centers[k],
             peak_amplitudes = all_amps[k],
             peak_errors     = all_errors[k],
