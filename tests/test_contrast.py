@@ -220,6 +220,23 @@ def test_a_reference_scale_that_cannot_divide_is_refused(csv_and_ref, scale):
 
 # A sample and a reference that sit on the same pedestal.  The contrast of the light
 # alone is known exactly, so every test below can ask for it by value.
+
+
+def test_a_sweep_of_one_point_is_accepted_as_the_reference(csv_and_ref, tmp_path):
+    csv, ref = csv_and_ref
+    counts = SingleSpectrum(str(ref)).spectra
+    one = tmp_path / "one_point.csv"
+    make_spectral_csv(one, roi1=counts[:, None], wavelength=WAVELENGTH,
+                      params={"Excitation Power": np.array([1e-6])})
+    sweep = ACSpectralSweep(str(one), spectra_type="R")
+    assert sweep.n_sweeps == 1
+
+    from_sweep  = ACSpectralSweep(str(csv), spectra_type="R", reference=sweep)
+    from_single = ACSpectralSweep(str(csv), spectra_type="R", reference=str(ref))
+    assert from_sweep.reference.shape == (N_PIXELS,)
+    assert np.allclose(from_sweep.contrast, from_single.contrast)
+
+
 PEDESTAL   = 600.0
 TRUE_RATIO = 1.25
 

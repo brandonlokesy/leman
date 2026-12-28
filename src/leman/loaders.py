@@ -4358,6 +4358,10 @@ class _SpectralSweep(_Sweep):
             return values
 
         values = np.asarray(getattr(spec, "best_spectra", spec.spectra), dtype=float)
+        # A sweep of one point holds (n_pixels, 1): its only column is the
+        # spectrum.  With more columns the sweep points have to match this scan's.
+        if values.ndim == 2 and values.shape[1] == 1:
+            values = values[:, 0]
         wavelength = np.asarray(wavelength, dtype=float)
         if wavelength.shape != self.wavelength.shape or not np.allclose(
                 wavelength, self.wavelength, rtol=1e-6, atol=0.0):
@@ -4812,11 +4816,12 @@ class ACSpectralSweep(_SpectralSweep):
         structure — a dark frame or stray-light reference.  Applies to PL and
         reflectance alike.  Must be on this scan's wavelength axis; a mismatch
         raises rather than resampling.
-    reference : path, SingleSpectrum or array, optional
+    reference : path, SingleSpectrum, sweep or array, optional
         Reference spectrum against which to form a **contrast** — for
         reflectance, the bare-substrate measurement.  Supplying it is what opts
         into :attr:`contrast` / :attr:`energy_contrast`; nothing is computed
-        otherwise.  Give it **as measured**: *bg_region_nm* / *bg_region_eV* and
+        otherwise.  A loaded sweep must have one point, used for the whole scan,
+        or as many points as this scan, used point by point.  Give it **as measured**: *bg_region_nm* / *bg_region_eV* and
         *bg_spectrum* are taken off the reference exactly as they are off the
         sample, because a pedestal left in either one biases the ratio.  A
         *cosmic_rays* repair is not applied to it.
