@@ -46,9 +46,9 @@ with E14; **A10 and A7 fixed 2026-08-07**; **A9 and B1 both fixed 2026-08-10**, 
 closes the `ACImgSweep` pass; **A19–A21 fixed 2026-08-17/18** on
 `fix/nest-level-separation`; **A23 fixed 2026-08-18**; **A25 and A29 fixed
 2026-08-25**, the two Raman-loader entries, taken as two changes.
-**A26** was fixed in `dba1491`. **A18**, **A24**, **A27**, **A32–A54** and **A70** were **fixed
-2026-12-27/28** on `fix/claude-oneshots`. **A22**, **A28**, **A31** and **A55–A69** are
-open.)*
+**A26** was fixed in `dba1491`. **A18**, **A24**, **A27**, **A32–A54** and **A70–A71** were **fixed
+2026-12-27/28** on `fix/claude-oneshots`. **A22**, **A28**, **A31**, **A55–A69** and **A75**
+are open.)*
 
 **A1. `processing.remove_cosmic_rays` cannot be called at all.** **[FIXED — 2026-07-28, e77fabf]**
 `remove_cosmic_rays`'s replacement loop referenced `cosmic_mask`, which was never defined — the
@@ -1767,6 +1767,21 @@ Fixed with it:
 No committed AttoCube export records an exposure time. None of its 57 named rows is one, and
 `Picoharp - Actual Measurement Time` is 0 throughout, so a reference given as a sweep cannot
 supply `k` either.
+
+### Opened 2026-12-28 by the review of `fix/claude-oneshots`
+
+**A71. A map refuses a one-way sweep that has several spectra per setting.**
+**[FIXED — 2026-12-28]** **S2** **[verified by running]** Introduced with **A45**.
+`_refuse_turning_axis` compared the retreat with half the *median* step, which is meter noise
+when settings are repeated: with three spectra per setting, 3 of 40 one-way sweeps were drawn
+at 0.1% noise and none at 1%. *Fixed:* half the largest step (`dev/decisions/0052`).
+
+**A75. A map can draw a short return over itself.** — *open* **S1, picture only.**
+**[verified by running]** The other side of **A71**: a return shorter than half the largest
+step is not recognised. It takes very uneven steps, as in a log-spaced power sweep that goes
+down and comes back part of the way: 100, 50, 20, 10, 5, 2, 1, 2, 5, 10 is drawn, with the
+second 2, 5 and 10 over the first. Whether the group measures such sweeps is not settled. If
+it does, the rule needs the scatter of the readings at one setting, not only their steps.
 
 
 ## B. Dead parameters — accepted, documented, silently ignored

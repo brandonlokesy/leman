@@ -295,6 +295,8 @@ LOOP = {
                                          np.arange(-4.5, 0.5, .5)]),
     "repeated"         : np.concatenate([UP, UP[-2::-1], UP[1:], UP[-2::-1]]),
     "down then part up": np.concatenate([UP[::-1], UP[1:4]]),
+    "noisy repeats"    : (np.repeat([10, 20, 30, 20, 10], 5)
+                          * (1 + 0.01 * np.resize([0, 1, -1], 25))),
 }
 
 
@@ -320,7 +322,8 @@ def test_the_refusal_names_the_turning_point(tmp_path):
     np.array([1.0, 1.0]),
     np.repeat([1.0, 2.0, 3.0], 4) + 1e-6 * np.resize([0, 1, -1], 12),   # plateaus, µV noise
     np.geomspace(0.1, 300.0, 40) * (1 + 0.01 * np.resize([0, 1, -1], 40)),  # 1 % meter noise
-], ids=["up", "down", "held", "plateaus", "noisy log sweep"])
+    np.repeat(np.linspace(10, 100, 10), 5) * (1 + 0.01 * np.resize([0, 1, -1], 50)),
+], ids=["up", "down", "held", "plateaus", "noisy log sweep", "noisy repeats"])
 def test_a_one_way_sweep_is_drawn_whatever_its_noise(tmp_path, volts):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")

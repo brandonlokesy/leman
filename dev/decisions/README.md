@@ -144,11 +144,12 @@ Ordered by number, which is allocation order — see the `Date` column for chron
 | [0043](0043-a-contrast-takes-its-background-off-both-spectra.md) | A contrast takes its background off both spectra | 2026-12-27 | Accepted · point 3 superseded by 0049 |
 | [0044](0044-only-a-known-suffix-makes-out-a-filename.md) | Only a suffix the converter writes makes `out=` a filename | 2026-12-27 | Accepted |
 | [0045](0045-the-cloud-analysis-uses-the-region-the-image-declares.md) | The cloud analysis uses the background region the image declares | 2026-12-27 | Accepted |
-| [0046](0046-a-map-refuses-a-sweep-that-turns-back.md) | A spectral map refuses a sweep that turns back on itself | 2026-12-27 | Accepted |
+| [0046](0046-a-map-refuses-a-sweep-that-turns-back.md) | A spectral map refuses a sweep that turns back on itself | 2026-12-27 | Accepted · amended by 0052 |
 | [0047](0047-a-raman-map-knows-its-own-extent.md) | A Raman map supplies its own `extent` | 2026-12-27 | Accepted |
 | [0048](0048-the-minmax-slope-method-is-removed.md) | The min/max slope method is removed | 2026-12-28 | Accepted |
 | [0049](0049-a-measured-background-belongs-to-one-exposure.md) | A measured background belongs to one exposure | 2026-12-28 | Accepted |
 | [0050](0050-a-difference-in-light-power-warns.md) | A difference in light power between sample and reference warns | 2026-12-28 | Accepted |
 | [0051](0051-the-scatter-sets-the-error-of-a-line.md) | The scatter of the points sets the error of a fitted line | 2026-12-28 | Accepted |
+| [0052](0052-the-largest-step-says-a-sweep-turned-back.md) | The largest step decides whether a sweep turned back | 2026-12-28 | Accepted |
 
 This table is the one mutable part of the folder.

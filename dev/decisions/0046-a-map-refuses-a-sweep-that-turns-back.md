@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Accepted, until hysteresis sweeps are supported |
+| **Status** | Accepted, until hysteresis sweeps are supported · Amended by 0052 |
 | **Date** | 2026-12-27 |
 | **Audit** | A45 |
 

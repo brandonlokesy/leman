@@ -368,6 +368,8 @@ keyword in the index there. Don't re-litigate, and don't "helpfully" restore.
   `bg_region_*` reads each spectrum's own background, so it is the route. 0049.
 - Don't put `absolute_sigma=True` back into the line fits, or floor their uncertainty at
   what the error bars give. 0051.
+- Don't judge a sweep that turns back by its median step: with repeated settings that is
+  meter noise. 0052.
 - Don't turn the light-power warning of a contrast into a refusal, and don't apply the
   ratio it reports. 0050.
 - Don't install `examples/data` with the package. Shipped data lives in
@@ -385,7 +387,7 @@ on whether bwarea semantics are wanted at all (**A4**).
 
 **Open:**
 
-- **The numbered audit findings A55–A69 and C12.** Read the entry before touching a
+- **The numbered audit findings A55–A69, A75 and C12.** Read the entry before touching a
   function it names; several describe a value that looks right and is not. **A22**
   and A55–A63 wait for a decision, so don't fix those in passing.
 - **The TRPL lifetime fit has no offset term and no agreed `alpha`.** The model is lined
