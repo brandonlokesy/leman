@@ -1843,7 +1843,8 @@ class DipoleResult:
         Lineshape model used to extract peak centers (e.g. ``"lorentzian"``).
     converged_mask : np.ndarray of bool
         The sweep points behind the line: inside the field range, with a
-        lineshape fit that converged.
+        lineshape fit that converged.  Where two or more of those have an error
+        bar, the ones without are left out.
     method : str
         Linear-fit method used: ``"wls"`` or ``"bootstrap"``.
     n_bootstrap : int or None
@@ -1918,9 +1919,7 @@ def _dipole_wls(
     the σ set the weights, and the scatter of the points about the line sets the
     size.  That is the covariance of the σ alone times the reduced χ².
 
-    Points without a σ are left out when at least two others have one; they would
-    carry no weight and still be counted as measurements.  With fewer than two,
-    every point is fitted alike.
+    Every point is fitted alike when any of them has no σ.
 
     Returns
     -------
@@ -1929,27 +1928,25 @@ def _dipole_wls(
         fitted: a line passes through both, so there is no scatter to read.
         ``reduced_chi2`` is ``NaN`` too when the points were fitted without a σ.
     """
-    weighted = _has_sigma(sig_fit)
-    if weighted.sum() < 2:
-        x, y, sigma = ef_fit, E_fit, None
-    else:
-        x, y, sigma = ef_fit[weighted], E_fit[weighted], sig_fit[weighted]
+    sigma = sig_fit if _has_sigma(sig_fit).all() else None
 
     try:
-        popt, pcov = curve_fit(_linear, x, y, sigma=sigma, absolute_sigma=False)
+        popt, pcov = curve_fit(_linear, ef_fit, E_fit, sigma=sigma,
+                               absolute_sigma=False)
         slope, intercept         = popt
         slope_err, intercept_err = np.sqrt(np.diag(pcov))
     except (RuntimeError, ValueError):
         warnings.warn("WLS fit failed; falling back to unweighted polyfit.")
-        slope, intercept         = np.polyfit(x, y, 1)
+        slope, intercept         = np.polyfit(ef_fit, E_fit, 1)
         slope_err = intercept_err = np.nan
 
-    dof  = x.size - 2                         # two parameters taken from the points
+    dof  = ef_fit.size - 2                    # two parameters taken from the points
     chi2 = np.nan
     if dof < 1:
         slope_err = intercept_err = np.nan    # curve_fit reports infinity here
     elif sigma is not None:
-        chi2 = float(np.sum(((y - _linear(x, slope, intercept)) / sigma) ** 2) / dof)
+        residuals = E_fit - _linear(ef_fit, slope, intercept)
+        chi2      = float(np.sum((residuals / sigma) ** 2) / dof)
     return slope, slope_err, intercept, intercept_err, chi2
 
 
@@ -1997,22 +1994,21 @@ def _dipole_bootstrap(
         # Two points, or a fit that failed: there is no scatter to draw from.
         return slope, slope_err, intercept, intercept_err, chi2
 
-    weighted = _has_sigma(sig_fit)
-    if weighted.sum() < 2:
+    if _has_sigma(sig_fit).all():
+        sigma  = sig_fit
+        spread = sigma * np.sqrt(chi2)
+    else:
         # No per-point errors: perturb every point by the residual scatter and fit
         # unweighted.  Two parameters came out of the residuals, so n - 2 are left.
-        x, y, sigma = ef_fit, E_fit, None
-        spread      = np.std(y - _linear(x, slope, intercept), ddof=2)
-    else:
-        x, y, sigma = ef_fit[weighted], E_fit[weighted], sig_fit[weighted]
-        spread      = sigma * np.sqrt(chi2)
+        sigma  = None
+        spread = np.std(E_fit - _linear(ef_fit, slope, intercept), ddof=2)
 
     boot_slopes     = np.empty(n_bootstrap)
     boot_intercepts = np.empty(n_bootstrap)
     for i in range(n_bootstrap):
-        E_perturbed = y + rng.normal(0.0, spread, size=y.size)
+        E_perturbed = E_fit + rng.normal(0.0, spread, size=E_fit.size)
         try:
-            popt, _ = curve_fit(_linear, x, E_perturbed, sigma=sigma)
+            popt, _ = curve_fit(_linear, ef_fit, E_perturbed, sigma=sigma)
             boot_slopes[i], boot_intercepts[i] = popt
         except (RuntimeError, ValueError):
             boot_slopes[i]     = np.nan
@@ -2601,7 +2597,8 @@ class _LinearSegment:
     intercept     : float
     intercept_err : float
     r_squared     : float
-    mask          : np.ndarray
+    mask          : np.ndarray            # the sweep points of the range
+    used          : np.ndarray            # those of them the line was fitted to
     reduced_chi2  : float = np.nan
 
 
@@ -2688,6 +2685,16 @@ def _extract_linear_fits(
         # fits).  The mask is kept at its original size so it still
         # indexes the full sweep.
         finite = np.isfinite(x_fit) & np.isfinite(y_fit)
+
+        # Points without an error bar would carry no weight and still count as
+        # measurements, so they are left out where at least two others have one.
+        weighted = finite & _has_sigma(sig_fit)
+        fitted   = weighted if weighted.sum() >= 2 else finite
+
+        # `fitted` runs over the points of the range; `used` over the whole sweep.
+        used       = np.zeros_like(mask)
+        used[mask] = fitted
+
         if finite.sum() < 2:
             warnings.warn(
                 f"Range {i} has only {finite.sum()} finite point(s) "
@@ -2697,10 +2704,10 @@ def _extract_linear_fits(
             segments.append(_LinearSegment(
                 slope=np.nan, slope_err=np.nan,
                 intercept=np.nan, intercept_err=np.nan,
-                r_squared=np.nan, mask=mask,
+                r_squared=np.nan, mask=mask, used=used,
             ))
             continue
-        x_fit, y_fit, sig_fit = x_fit[finite], y_fit[finite], sig_fit[finite]
+        x_fit, y_fit, sig_fit = x_fit[fitted], y_fit[fitted], sig_fit[fitted]
 
         try:
             if fit_method == "wls":
@@ -2725,7 +2732,7 @@ def _extract_linear_fits(
         segments.append(_LinearSegment(
             slope=slope, slope_err=slope_err,
             intercept=intercept, intercept_err=intercept_err,
-            r_squared=r_squared, mask=mask, reduced_chi2=chi2,
+            r_squared=r_squared, mask=mask, used=used, reduced_chi2=chi2,
         ))
 
     return segments
@@ -2918,7 +2925,7 @@ def extract_dipole_lengths(
             ),
             r_squared              = seg.r_squared,
             peak_model             = track.method,
-            converged_mask         = seg.mask & track.converged,
+            converged_mask         = seg.used & track.converged,
             method                 = fit_method,
             n_bootstrap            = (
                 n_bootstrap if fit_method == "bootstrap" else None

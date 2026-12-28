@@ -1028,9 +1028,17 @@ def test_points_without_an_error_bar_are_not_counted():
     sigma     = np.full(_EF.size, _SIGMA)
     sigma[3:] = np.nan                                    # three points, one to spare
     track     = _line_track(_SIGMA, sigma)
+    track.peak_energies[5] += 0.03                        # far from the line
     result    = _segment(track)
     coef, cov = np.polyfit(_EF[:3], track.peak_energies[:3], 1, cov=True)
     assert result.slope_err == pytest.approx(np.sqrt(cov[0, 0]), rel=1e-4)
+
+    # The count and R² are those of the three points behind the line.
+    assert np.flatnonzero(result.converged_mask).tolist() == [0, 1, 2]
+    left_over = track.peak_energies[:3] - np.polyval(coef, _EF[:3])
+    assert result.r_squared == pytest.approx(
+        1 - np.sum(left_over ** 2) / (3 * np.var(track.peak_energies[:3])))
+
     sigma[2]  = np.nan                                    # two: any line fits
     with pytest.warns(OptimizeWarning):
         assert np.isnan(_segment(_line_track(_SIGMA, sigma)).reduced_chi2)
