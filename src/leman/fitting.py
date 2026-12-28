@@ -2745,8 +2745,8 @@ class MultiDipoleResult:
 
     Holds the shared :class:`PeakTrack` and one :class:`DipoleResult` per
     field range.  Each segment's ``DipoleResult`` carries the full peak
-    arrays; its ``converged_mask`` selects the sweep points that belong to that
-    range and whose peak was found.
+    arrays; its ``converged_mask`` selects the sweep points of that range that the
+    line was fitted to.
 
     Attributes
     ----------

@@ -3,10 +3,14 @@
 
 from dataclasses import dataclass
 
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 from scipy.optimize import OptimizeWarning
 
+from leman import plotting
 from leman.fitting import (
     AmplitudeScalingResult,
     AmplitudeScalingSegment,
@@ -1039,6 +1043,11 @@ def test_points_without_an_error_bar_are_not_counted():
     assert result.r_squared == pytest.approx(
         1 - np.sum(left_over ** 2) / (3 * np.var(track.peak_energies[:3])))
 
+    # A view of nothing but points left out draws, without a line.
+    ax = plotting.plot_stark_shift(result, ef_range=(_EF[6], _EF[9]))[1]
+    assert all(line.get_xdata().size == 0 for line in ax.lines)
+    plt.close(ax.figure)
+
     sigma[2]  = np.nan                                    # two: any line fits
     with pytest.warns(OptimizeWarning):
         assert np.isnan(_segment(_line_track(_SIGMA, sigma)).reduced_chi2)
@@ -1053,3 +1062,21 @@ def test_both_numbers_are_printed():
     assert f"χ²ᵣ = {chi2}" in repr(dipole) and f"χ²ᵣ = {chi2}" in repr(shift)
     assert f"χ²ᵣ={chi2}" in repr(shift.segments[0])
     assert shift.segments[0].slope_err == dipole.segments[0].slope_err
+
+
+@pytest.mark.parametrize("method", _METHODS, ids=["wls", "bootstrap"])
+def test_one_error_bar_does_not_weight_the_fit(method):
+    sigma    = np.full(_EF.size, np.nan)
+    sigma[4] = _SIGMA
+    track    = _line_track(_SIGMA, sigma)
+    result   = _segment(track, **dict(method, rng=np.random.default_rng(0)))
+    coef, cov = np.polyfit(_EF, track.peak_energies, 1, cov=True)
+    assert result.slope     == pytest.approx(coef[0])
+    assert result.slope_err == pytest.approx(np.sqrt(cov[0, 0]), rel=0.15)
+    assert result.converged_mask.all()
+    assert np.isnan(result.reduced_chi2)
+
+
+def test_the_points_of_a_later_range_are_marked_where_they_are():
+    result = extract_dipole_lengths(_line_track(_SIGMA), index_ranges=[(5, 9)]).segments[0]
+    assert np.flatnonzero(result.converged_mask).tolist() == [5, 6, 7, 8, 9]

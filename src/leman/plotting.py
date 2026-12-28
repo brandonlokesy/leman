@@ -351,8 +351,8 @@ class MultiStarkPlot(NamedTuple):
     fig     : matplotlib.figure.Figure
     ax      : matplotlib.axes.Axes
     scatter : matplotlib.collections.PathCollection or None
-        The scatter of peak energies outside any segment range (greyed
-        out), ``None`` when every point belongs to a segment.
+        The peak energies that no segment's line was fitted to (greyed out),
+        ``None`` when there are none.
     lines   : list of matplotlib.lines.Line2D
         One per segment's linear fit, in segment order.
     """
@@ -2289,7 +2289,8 @@ def plot_stark_shift(
         ax.plot(ef_plot, E_plot, "o", color=color_data,
                 markersize=3, label="Peak energy")
 
-    if show_fit:
+    # A view that holds no fitted point has no span to draw the line over.
+    if show_fit and ef_plot.size:
         ef_line = np.linspace(ef_plot.min(), ef_plot.max(), 300)
         label   = (
             f"Linear fit\n"
@@ -2442,7 +2443,7 @@ def plot_multi_stark_shift(
     Plot the multi-range DC Stark shift with linear fits per segment.
 
     Draws peak energy vs. the sweep coordinate for every sweep point
-    (greyed out outside any range) and overlays each segment's linear
+    (greyed out where no line was fitted to it) and overlays each segment's linear
     fit with its dipole length in the legend.
 
     Parameters
