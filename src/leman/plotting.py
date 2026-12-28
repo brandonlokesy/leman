@@ -763,7 +763,9 @@ def plot_spectral_map(
         footprint is square, so a value ``n`` above ``1`` takes the median over
         ``n`` detector pixels **and** ``n`` neighbouring sweep points, which are
         independent measurements.  A blank cell stays blank and is left out of the
-        medians around it.  ``1``, the default, applies no filter.
+        medians around it, which on a large map with many blank cells takes a lot
+        of memory above ``3``: see :func:`~leman.processing.smooth_median`.  ``1``,
+        the default, applies no filter.
     clim : tuple of (vmin, vmax), optional
         Colour axis limits, in the data's own units.  Auto-scaled if ``None``.
         Cannot be given together with *rescale_img*.

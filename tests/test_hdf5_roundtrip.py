@@ -23,6 +23,7 @@ from leman.loaders import (
     ACTRPLSweep,
     DeviceGeometry,
     StackLayer,
+    SyntheticSpectralSweep,
 )
 
 from test_loaders import GATES, N_SWEEPS, PARAMS, make_spectral_csv
@@ -549,7 +550,9 @@ def test_read_sweep_returns_the_payload_contract(scan, tmp_path):
     {"reference_scale": 2.0},
     {"reference_scale": 2.0, "bg_region_nm": (800.0, 802.0), "contrast": "ratio"},
     {"bg_spectrum": np.full(10, 2.0), "cosmic_rays": {"sigma_threshold": 5.0}},
-], ids=["scale", "scale and window", "measured background and repair"])
+    {"reference": 50.0 + np.arange(10 * N_SWEEPS).reshape(10, N_SWEEPS)},
+], ids=["scale", "scale and window", "measured background and repair",
+        "reference point by point"])
 def test_the_documented_recipe_rebuilds_the_contrast(tmp_path, options):
     # Runs the code block of the page itself, so the page cannot fall behind.
     page  = Path(__file__).parents[1] / "docs" / "api" / "hdf5.md"
@@ -558,12 +561,17 @@ def test_the_documented_recipe_rebuilds_the_contrast(tmp_path, options):
     counts       = 100 + np.random.default_rng(0).normal(size=(10, N_SWEEPS))
     counts[5, 1] = 5000.0                                 # a spike, for the repair
     make_spectral_csv(csv, roi1=counts)
-    scan  = ACSpectralSweep(str(csv), spectra_type="R",
-                            reference=np.linspace(50.0, 60.0, 10), **options)
+    options = {"reference": np.linspace(50.0, 60.0, 10), **options}
+    if options["reference"].ndim == 2:
+        swept = tmp_path / "reference.csv"
+        make_spectral_csv(swept, roi1=options["reference"])
+        options["reference"] = ACSpectralSweep(str(swept), spectra_type="R")
+    scan  = ACSpectralSweep(str(csv), spectra_type="R", **options)
     if "cosmic_rays" in options:
         assert scan.cosmic_ray_mask[5, 1]
     path  = Path(scan.to_hdf5(tmp_path / "scan.h5"))
-    names = {"ACSpectralSweep": ACSpectralSweep}
+    names = {"ACSpectralSweep": ACSpectralSweep,
+             "SyntheticSpectralSweep": SyntheticSpectralSweep}
     exec(textwrap.dedent(block).replace("scan.h5", path.as_posix()), names)
     assert np.isfinite(scan.contrast).any()
     assert np.allclose(names["again"].contrast, scan.contrast, equal_nan=True)

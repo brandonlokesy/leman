@@ -22,7 +22,15 @@ loader, rather than called directly.
     than paths, so a contrast can still be rebuilt from the archive alone:
 
     ```python
-    saved = ACSpectralSweep("scan.h5", spectra_type="R").source_metadata
+    back  = ACSpectralSweep("scan.h5", spectra_type="R")
+    saved = dict(back.source_metadata)
+
+    # A reference that was a sweep, used point by point, goes back in as a sweep:
+    # a bare array has to be a single spectrum.
+    if saved["reference"].ndim == 2:
+        saved["reference"] = SyntheticSpectralSweep(
+            saved["reference"], wavelength=back.wavelength, spectra_type="R")
+
     again = ACSpectralSweep(
         "scan.h5", spectra_type="R",
         contrast=saved["contrast_mode"],

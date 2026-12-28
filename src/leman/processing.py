@@ -353,6 +353,13 @@ def smooth_median(spectra: np.ndarray, kernel: int = 3) -> np.ndarray:
     Returns
     -------
     np.ndarray
+
+    Notes
+    -----
+    Every value with a missing one inside its window takes a copy of that window,
+    ``kernel**2`` values on a map.  A map of 1340 × 300 with a fifth of its rows
+    missing here and there needs about 170 MB at ``kernel=5``, and five times that for
+    1500 sweep points.
     """
     missing = np.isnan(spectra)
     if not missing.any():
