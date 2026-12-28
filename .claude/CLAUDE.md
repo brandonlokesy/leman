@@ -366,6 +366,8 @@ keyword in the index there. Don't re-litigate, and don't "helpfully" restore.
   scale a measured background to another exposure. The background changes with exposure by
   an amount no file records, and the factor may stand for light power instead.
   `bg_region_*` reads each spectrum's own background, so it is the route. 0049.
+- Don't turn the light-power warning of a contrast into a refusal, and don't apply the
+  ratio it reports. 0050.
 - Don't install `examples/data` with the package. Shipped data lives in
   `src/leman/data/` and is listed under `package-data`; the micrograph masks are
   rebuilt by `dev/build_micrograph_masks.py`, never edited by hand.
@@ -381,9 +383,9 @@ on whether bwarea semantics are wanted at all (**A4**).
 
 **Open:**
 
-- **The numbered audit findings A54–A70 and C12.** Read the entry before touching a
-  function it names; several describe a value that looks right and is not. **A22**,
-  A54–A63 and A70 wait for a decision, so don't fix those in passing.
+- **The numbered audit findings A54–A69 and C12.** Read the entry before touching a
+  function it names; several describe a value that looks right and is not. **A22**
+  and A54–A63 wait for a decision, so don't fix those in passing.
 - **The TRPL lifetime fit has no offset term and no agreed `alpha`.** The model is lined
   up with the instrument response (**A24**), but a flat background still goes into the
   longest lifetimes, and the default `t_range` and `tau_range` contradict each other

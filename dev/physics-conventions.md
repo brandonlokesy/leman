@@ -123,13 +123,14 @@ dual-gate anti-symmetric sweep buys.
 - **The Jacobian cancels in a ratio.** `(S·λ²/hc)/(R·λ²/hc) = S/R` exactly, so an
   energy-axis contrast is built with the Jacobian off regardless of what was requested,
   and applying it to the numerator alone is an error.
-- **Sample and reference must share an exposure.** For a reference scaled by `k`,
-  `(S − kR)/(kR)` is a *biased* contrast, not a rescaled one — so a reference taken at
-  a different integration time or excitation power gives a wrong answer that no later
-  normalisation repairs. A 2-row reference CSV carries no parameter rows, so this
-  cannot be checked or corrected automatically: matching the acquisition, or supplying
-  the ratio explicitly, is the caller's responsibility. Same shape of problem as gate
-  polarity.
+- **Sample and reference must share an exposure time and a light power.** For a reference
+  scaled by `k`, `(S − kR)/(kR)` is a *biased* contrast, not a rescaled one — so a
+  reference taken at a different integration time or excitation power gives a wrong answer
+  that no later normalisation repairs. The power is compared when the reference is a sweep
+  that records it, and a difference above 1% warns. A 2-row reference CSV carries no
+  parameter rows and no AttoCube export records the exposure time, so matching those, or
+  supplying the ratio explicitly, is the caller's responsibility. Same shape of problem as
+  gate polarity.
 - Background comes off **both** arrays before the ratio — a pedestal in either biases a
   contrast non-linearly.
 - **The detector background changes with exposure time**, so each spectrum needs the

@@ -227,7 +227,7 @@ def test_a_sweep_of_one_point_is_accepted_as_the_reference(csv_and_ref, tmp_path
     counts = SingleSpectrum(str(ref)).spectra
     one = tmp_path / "one_point.csv"
     make_spectral_csv(one, roi1=counts[:, None], wavelength=WAVELENGTH,
-                      params={"Excitation Power": np.array([1e-6])})
+                      params={"V_A": np.array([0.0])})
     sweep = ACSpectralSweep(str(one), spectra_type="R")
     assert sweep.n_sweeps == 1
 
@@ -319,6 +319,54 @@ def test_a_contradictory_background_is_refused_before_the_file_is_read(tmp_path)
     with pytest.raises(ValueError, match="bg_spectrum cannot be combined"):
         ACSpectralSweep(str(tmp_path / "absent.csv"), spectra_type="R",
                         reference=LIGHT, reference_scale=2.0, **DARK)
+
+
+def _reference_sweep(power, n_points=1):
+    """A reference sweep of flat counts recording *power* in µW, or no power at all."""
+    rows = {} if power is None else {"Excitation Power": np.full(n_points, power)}
+    return SyntheticSpectralSweep(spectra=np.full((N_PIXELS, n_points), 50.0),
+                                  wavelength=WAVELENGTH, spectra_type="R",
+                                  parameters=rows)
+
+
+def _sample(power, **kwargs):
+    return _with_counts(np.full(N_PIXELS, 60.0),
+                        parameters={"Excitation Power": np.asarray(power, float)},
+                        **kwargs)
+
+
+STEADY = [100.0, 100.1, 99.9]
+
+
+def test_a_reference_taken_at_another_light_power_warns_and_still_loads():
+    with pytest.warns(UserWarning, match=r"light power.*reference_scale=1\.25") as caught:
+        s = _sample(STEADY, reference=_reference_sweep(80.0))
+    assert len(caught) == 1
+    # The warning blames the line that built the scan, and corrects nothing.
+    assert caught[0].filename == __file__
+    assert np.allclose(s.contrast, 60.0 / 50.0 - 1.0)
+
+
+def test_a_power_ratio_that_changes_along_the_sweep_offers_no_single_factor():
+    with pytest.warns(UserWarning, match="No single reference_scale=") as caught:
+        _sample([100.0, 200.0, 400.0], reference=_reference_sweep(100.0))
+    assert "2 of 3" in str(caught[0].message)
+
+
+@pytest.mark.parametrize("reference, scale", [
+    (_reference_sweep(99.5),    None),   # inside the 1% limit
+    (_reference_sweep(80.0),    1.25),   # the factor is stated
+    (_reference_sweep(80.0),    1.0),    # and so is "leave it"
+    (_reference_sweep(None),    None),   # no power row
+    (_reference_sweep(0.0),     None),   # a meter that recorded nothing
+    (np.full(N_PIXELS, 50.0),   None),   # not a sweep
+    (_reference_sweep(100.0, N_SWEEPS), None),
+], ids=["within-limit", "factor-given", "factor-of-one", "no-power-row",
+        "zero-power", "array", "point-by-point"])
+def test_no_power_warning_when_there_is_nothing_to_report(reference, scale):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _sample(STEADY, reference=reference, reference_scale=scale)
 
 
 def test_a_reference_corrected_over_the_same_window_is_unchanged(csv_and_ref):

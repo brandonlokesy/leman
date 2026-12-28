@@ -3981,6 +3981,11 @@ _COSMIC_RAY_KEYS = frozenset(
     inspect.signature(processing.remove_cosmic_rays).parameters
 ) - {"spectra", "axis"}
 
+# How far the light power of a sample and its reference may differ, as a fraction,
+# before a contrast warns.  The difference goes into the contrast in full: 1% more
+# light on the sample moves a contrast of 0.38 by 0.014.
+_POWER_MISMATCH = 0.01
+
 
 class _SpectralSweep(_Sweep):
     """
@@ -4135,6 +4140,56 @@ class _SpectralSweep(_Sweep):
         # Auxiliary spectra, resolved onto this scan's own wavelength grid.
         self.bg_spectrum = self._resolve_aux_spectrum(bg_spectrum, "bg_spectrum")
         self.reference   = self._resolve_aux_spectrum(reference, "reference")
+        # stacklevel: the helper, this method, __init__, then the caller.
+        self._warn_if_powers_differ(reference, stacklevel=4)
+
+    def _warn_if_powers_differ(self, reference, *, stacklevel: int) -> None:
+        """
+        Warn when the sample and a reference sweep record different light powers.
+
+        Compares the two ``power`` rows and changes nothing.  Does nothing when
+        *reference* is not a sweep, when either power is missing, or when a
+        *reference_scale* was given: that is the caller stating the factor.
+        """
+        if self.reference_scale is not None or not isinstance(reference, _SpectralSweep):
+            return
+        sample, ref = self._curated_or_none("power"), reference._curated_or_none("power")
+        if (sample is None or ref is None
+                or self._curated["power"][2] != reference._curated["power"][2]):
+            return
+        # One reference point serves the whole scan; a longer reference is used
+        # point by point.  Any other length is refused when the contrast is formed.
+        if ref.size not in (1, sample.size):
+            return
+        ref = np.broadcast_to(ref, sample.shape)
+
+        # A reading that is not positive is a meter that recorded nothing.
+        recorded = (sample > 0) & (ref > 0)
+        ratio    = sample[recorded] / ref[recorded]
+        differs  = np.abs(ratio - 1.0) > _POWER_MISMATCH
+        if not differs.any():
+            return
+
+        # A single factor can only correct a ratio that holds along the sweep.
+        lo, hi = ratio.min(), ratio.max()
+        if hi - lo <= _POWER_MISMATCH * lo:
+            found  = f"{np.median(ratio):.4g}"
+            advice = (f"If the exposure times were the same, reference_scale="
+                      f"{np.median(ratio):.4g} corrects for it; reference_scale=1 "
+                      f"keeps the contrast as it is.")
+        else:
+            found  = f"{lo:.4g} to {hi:.4g} along the sweep"
+            advice = ("No single reference_scale= corrects a ratio that changes "
+                      "along the sweep; reference_scale=1 keeps the contrast as it "
+                      "is.")
+        warnings.warn(
+            f"The light power of the sample and of the reference differ by more "
+            f"than {_POWER_MISMATCH:.0%} at {int(differs.sum())} of "
+            f"{sample.size} sweep point(s): sample / reference = {found}. A "
+            f"contrast reads that as a difference in reflectance. Nothing has "
+            f"been corrected. {advice}",
+            UserWarning, stacklevel=stacklevel,
+        )
 
     def _subtract_backgrounds(self, counts: np.ndarray) -> np.ndarray:
         """
@@ -4856,15 +4911,18 @@ class ACSpectralSweep(_SpectralSweep):
         is given *bg_region_nm* / *bg_region_eV*.  A *cosmic_rays* repair is not
         applied to it.
 
-        **It must share the sample's exposure time and light power.** Neither
-        difference shows in the result, and no export records the exposure time,
-        so matching it is the caller's responsibility.
+        **It must share the sample's exposure time and light power.** The power
+        is compared when the reference is a loaded sweep that records it, and a
+        difference above 1% warns; nothing is corrected.  A 2-row reference file
+        records no power, and no export records the exposure time, so matching
+        those is the caller's responsibility.
     reference_scale : float, optional
         Multiplies the background-corrected *reference* before the contrast is
         formed, for a reference that was **not** acquired at the exposure time and
         light power of the sample: 2 for a reference taken at half the exposure.
         Left out, such a reference gives a *biased* contrast rather than a
-        rescaled one.  Subtract the background with *bg_region_nm* /
+        rescaled one.  Giving a value, 1 included, also turns off the comparison
+        of light powers.  Subtract the background with *bg_region_nm* /
         *bg_region_eV*, which read it off each spectrum separately; a
         *bg_spectrum* belongs to one exposure and is refused here.
     contrast : {"contrast", "ratio"}

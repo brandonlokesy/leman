@@ -46,8 +46,8 @@ with E14; **A10 and A7 fixed 2026-08-07**; **A9 and B1 both fixed 2026-08-10**, 
 closes the `ACImgSweep` pass; **A19–A21 fixed 2026-08-17/18** on
 `fix/nest-level-separation`; **A23 fixed 2026-08-18**; **A25 and A29 fixed
 2026-08-25**, the two Raman-loader entries, taken as two changes.
-**A26** was fixed in `dba1491`. **A18**, **A24**, **A27** and **A32–A53** were **fixed
-2026-12-27/28** on `fix/claude-oneshots`. **A22**, **A28**, **A31** and **A54–A70** are
+**A26** was fixed in `dba1491`. **A18**, **A24**, **A27**, **A32–A53** and **A70** were **fixed
+2026-12-27/28** on `fix/claude-oneshots`. **A22**, **A28**, **A31** and **A54–A69** are
 open.)*
 
 **A1. `processing.remove_cosmic_rays` cannot be called at all.** **[FIXED — 2026-07-28, e77fabf]**
@@ -1733,8 +1733,8 @@ panel corrupts the first animation, and `laser_ref=` is ignored for scans alread
   and it is the filter's; `example_position_xy_scan` still stores the crash of **A42** as its
   output (S4).
 
-**A70. A measured background is taken off a reference it does not belong to.** — *open,
-waits for a decision* **S1** **[verified by running]**
+**A70. A measured background is taken off a reference it does not belong to.**
+**[FIXED — 2026-12-28]** **S1** **[verified by running]**
 `0043` point 3 takes `k·(R − B)`, on the assumption that the background does not depend on
 exposure. Brandon, 2026-12-28: it does. `bg_spectrum=` is then the background of the sample's
 exposure, and wrong for a reference that needs `reference_scale=` because its exposure was
@@ -1750,16 +1750,18 @@ exposure, the contrast of one sweep point over 690–760 nm should be +0.172:
 
 `k·R − B` is right only for the last row and gives −0.300 for the first, so the factor alone
 cannot settle it: each spectrum needs the background of its own exposure. A window does that
-already. *Fix, proposed:* refuse `bg_spectrum=` with `reference_scale=` unless the reference
-was loaded with a background of its own, and use such a reference as it is; that needs
-`SingleSpectrum` to accept `bg_spectrum=`.
+already. *Fixed:* `bg_spectrum=` with a `reference_scale=` other than 1 is refused and points
+at the window (`dev/decisions/0049`).
 
-Two neighbours:
-- A one-point `ACSpectralSweep` is refused as a reference, on its shape, although
-  `_resolve_aux_spectrum` says a sweep's single column is accepted (S3). A sweep with as many
+Fixed with it:
+- A one-point `ACSpectralSweep` was refused as a reference, on its shape, although
+  `_resolve_aux_spectrum` said a sweep's single column is accepted (S3). A sweep with as many
   points as the sample is divided point by point.
-- A reference loaded with its own window, given to a scan with no background, is accepted, and
-  the pedestal then stays in the sample alone: 0.647 where the contrast is 0.1 (S1).
+- A reference loaded with its own window, given to a scan with no background, was accepted,
+  and the pedestal then stayed in the sample alone: 0.647 where the contrast is 0.1 (S1). Now
+  refused.
+- The light power that both files record was never compared (S4). A difference above 1% now
+  warns (`dev/decisions/0050`).
 
 No committed AttoCube export records an exposure time. None of its 57 named rows is one, and
 `Picoharp - Actual Measurement Time` is 0 throughout, so a reference given as a sweep cannot
@@ -3271,7 +3273,7 @@ nothing above depends on them, but every task touching data paths or notebooks d
 
 **Opened 2026-12-27 by the full audit:** **A32–A68** and **C12**. Taken in the order they
 are numbered: **A32–A53**, and with them **A18**, **A24**, **A27** and **D3**, are fixed.
-**A54** waits for a confirmation, **A22**, **A55–A63** and **A70** for a decision each. **A64–A69**
+**A54** waits for a confirmation, **A22** and **A55–A63** for a decision each. **A64–A69**
 and **C12** are edge cases and text, to be taken by whatever next edits their function.
 
 ## Possible future work
