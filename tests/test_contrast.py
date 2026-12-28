@@ -253,19 +253,25 @@ def _with_counts(counts, **kwargs):
         wavelength=WAVELENGTH, spectra_type="R", **kwargs)
 
 
+DARK = {"bg_spectrum": np.full(N_PIXELS, PEDESTAL)}
+
+
 @pytest.mark.filterwarnings("ignore:.*reference pixel")
-@pytest.mark.parametrize("background", [
-    {"bg_region_nm": BG_WINDOW},
-    {"bg_spectrum": np.full(N_PIXELS, PEDESTAL)},
-    {"bg_region_nm": BG_WINDOW, "bg_spectrum": np.full(N_PIXELS, PEDESTAL)},
-], ids=["window", "spectrum", "both"])
-@pytest.mark.parametrize("scale", [None, 2.0])
-def test_the_background_comes_off_both_halves_of_a_contrast(background, scale):
-    # A reference taken with half the exposure has half the light on the same
-    # pedestal, which is what reference_scale=2 is for.
+@pytest.mark.parametrize("background, scale, pedestal", [
+    ({"bg_region_nm": BG_WINDOW},         None, PEDESTAL),
+    (DARK,                                None, PEDESTAL),
+    (DARK,                                1.0,  PEDESTAL),
+    ({"bg_region_nm": BG_WINDOW, **DARK}, None, PEDESTAL),
+    # Half the exposure: half the light, on whatever pedestal that exposure has.
+    ({"bg_region_nm": BG_WINDOW},         2.0,  PEDESTAL),
+    ({"bg_region_nm": BG_WINDOW},         2.0,  0.8 * PEDESTAL),
+    ({"bg_region_nm": BG_WINDOW},         2.0,  0.5 * PEDESTAL),
+], ids=["window", "spectrum", "spectrum-scale-1", "both", "half-exposure-same-pedestal",
+        "half-exposure-lower-pedestal", "half-exposure-half-pedestal"])
+def test_the_background_comes_off_both_halves_of_a_contrast(background, scale, pedestal):
     k = 1.0 if scale is None else scale
     s = _with_counts(TRUE_RATIO * LIGHT + PEDESTAL,
-                     reference=LIGHT / k + PEDESTAL, reference_scale=scale,
+                     reference=LIGHT / k + pedestal, reference_scale=scale,
                      **background)
     lit = LIGHT > 0
     assert np.allclose(s.contrast[lit], TRUE_RATIO - 1.0)
@@ -273,7 +279,7 @@ def test_the_background_comes_off_both_halves_of_a_contrast(background, scale):
     # Dark pixels have no light to divide by, so they are reported, not invented.
     assert np.array_equal(s.reference_guarded, ~lit)
     # The reference itself stays as it was measured.
-    assert np.allclose(s.reference, LIGHT / k + PEDESTAL)
+    assert np.allclose(s.reference, LIGHT / k + pedestal)
 
 
 def test_a_window_and_a_spectrum_together_remove_one_pedestal():
@@ -289,6 +295,30 @@ def test_bg_spectrum_refuses_a_reference_already_corrected(csv_and_ref):
     with pytest.raises(ValueError, match="already background-subtracted"):
         ACSpectralSweep(str(csv), spectra_type="R", reference=corrected,
                         bg_spectrum=np.full(N_PIXELS, 10.0))
+
+
+@pytest.mark.parametrize("window", [{}, {"bg_region_nm": BG_WINDOW}],
+                         ids=["alone", "with-a-window"])
+def test_a_measured_background_is_refused_for_another_exposure(window):
+    # One dark spectrum belongs to one exposure; a factor of 2 says the reference
+    # had a different one.
+    with pytest.raises(ValueError, match="bg_region_nm"):
+        _with_counts(LIGHT + PEDESTAL, reference=LIGHT / 2 + PEDESTAL,
+                     reference_scale=2.0, **DARK, **window)
+
+
+def test_a_background_off_the_reference_alone_is_refused(csv_and_ref):
+    csv, ref = csv_and_ref
+    corrected = SingleSpectrum(str(ref), bg_region_nm=BG_WINDOW)
+    with pytest.raises(ValueError, match="this scan is not"):
+        ACSpectralSweep(str(csv), spectra_type="R", reference=corrected)
+
+
+def test_a_contradictory_background_is_refused_before_the_file_is_read(tmp_path):
+    # The path does not exist, so reaching the read would raise something else.
+    with pytest.raises(ValueError, match="bg_spectrum cannot be combined"):
+        ACSpectralSweep(str(tmp_path / "absent.csv"), spectra_type="R",
+                        reference=LIGHT, reference_scale=2.0, **DARK)
 
 
 def test_a_reference_corrected_over_the_same_window_is_unchanged(csv_and_ref):

@@ -446,7 +446,6 @@ def test_auxiliary_spectra_live_beside_the_signal(tmp_path):
     make_spectral_csv(csv)
     ref  = np.linspace(50.0, 60.0, 10)
     scan = ACSpectralSweep(str(csv), spectra_type="RC", reference=ref,
-                                 reference_scale=2.0,
                                  bg_spectrum=np.full(10, 2.0))
 
     with h5py.File(scan.to_hdf5(tmp_path / "rc.h5"), "r") as hf:
@@ -454,6 +453,16 @@ def test_auxiliary_spectra_live_beside_the_signal(tmp_path):
         assert "bg_spectrum" not in hf["metadata"]
         assert "reference"   not in hf["metadata"]
 
+
+def test_a_reference_carries_its_scale_in_the_archive(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    csv = tmp_path / "scan.csv"
+    make_spectral_csv(csv)
+    ref  = np.linspace(50.0, 60.0, 10)
+    scan = ACSpectralSweep(str(csv), spectra_type="RC", reference=ref,
+                                 reference_scale=2.0)
+
+    with h5py.File(scan.to_hdf5(tmp_path / "rc.h5"), "r") as hf:
         # The two scalars a contrast depends on hang off the array they qualify,
         # and the stored values already carry the scaling the name reports.
         stored = hf["auxiliary/reference"]
@@ -485,8 +494,7 @@ def test_reference_attrs_come_back_as_provenance(tmp_path):
 def test_a_scaled_contrast_is_rebuilt_from_the_archive(tmp_path):
     csv = tmp_path / "scan.csv"
     make_spectral_csv(csv)
-    declared = dict(reference=np.linspace(50.0, 60.0, 10), reference_scale=2.0,
-                    bg_spectrum=np.full(10, 2.0))
+    declared = dict(reference=np.linspace(50.0, 60.0, 10), reference_scale=2.0)
     scan = ACSpectralSweep(str(csv), spectra_type="RC", **declared)
     out  = scan.to_hdf5(tmp_path / "rc.h5")
     kept = ACSpectralSweep(out).source_metadata

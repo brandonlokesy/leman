@@ -362,6 +362,10 @@ keyword in the index there. Don't re-litigate, and don't "helpfully" restore.
   gap's midpoint, or detect the info bar by an edge at row 2002 or by the scale
   bar's exact extent — the overlay is translucent and a sample name can join the
   bar. The bar is recognised by its `X:`.
+- Don't let `bg_spectrum=` be combined with a `reference_scale=` other than 1, and don't
+  scale a measured background to another exposure. The background changes with exposure by
+  an amount no file records, and the factor may stand for light power instead.
+  `bg_region_*` reads each spectrum's own background, so it is the route. 0049.
 - Don't install `examples/data` with the package. Shipped data lives in
   `src/leman/data/` and is listed under `package-data`; the micrograph masks are
   rebuilt by `dev/build_micrograph_masks.py`, never edited by hand.

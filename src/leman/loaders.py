@@ -3998,7 +3998,8 @@ class _SpectralSweep(_Sweep):
     reader should be able to see it rather than infer it from a template
     method::
 
-        self._check_spectral_arguments(bg_region_nm, bg_region_eV, cosmic_rays)
+        self._check_spectral_arguments(bg_region_nm, bg_region_eV, cosmic_rays,
+                                       bg_spectrum, reference, reference_scale)
         payload = self._decode_and_describe(path, spectra_type=..., ...)
         self.wavelength = payload["wavelength"]
         # ... set the signal array, then _validate_payload()
@@ -4037,17 +4038,21 @@ class _SpectralSweep(_Sweep):
 
     def _check_spectral_arguments(
         self, bg_region_nm, bg_region_eV, cosmic_rays,
+        bg_spectrum, reference, reference_scale,
     ) -> None:
         """
-        Reject a mistyped argument before the file is read.
+        Reject a mistyped or contradictory argument before the file is read.
 
         Raises
         ------
         ValueError
-            If both background windows are given, or ``cosmic_rays`` carries a
-            key :func:`processing.remove_cosmic_rays` does not accept.
+            If both background windows are given; if ``cosmic_rays`` carries a
+            key :func:`processing.remove_cosmic_rays` does not accept; if
+            *reference_scale* is not a positive finite number; or if the
+            backgrounds given would leave the sample and the reference corrected
+            differently.
         """
-        # Both checks precede the read: an export is large enough that a mistyped
+        # Every check precedes the read: an export is large enough that a mistyped
         # argument should not cost the decode before it is reported.
         if bg_region_nm is not None and bg_region_eV is not None:
             raise ValueError(
@@ -4062,6 +4067,49 @@ class _SpectralSweep(_Sweep):
                     f"to processing.remove_cosmic_rays, whose 'spectra' and "
                     f"'axis' are set by the loader. Pass cosmic_rays={{}} to "
                     f"accept every default."
+                )
+        if reference_scale is not None and not (
+                np.isfinite(reference_scale) and reference_scale > 0):
+            raise ValueError(
+                f"reference_scale must be a positive number, got "
+                f"{reference_scale!r}. It multiplies the reference before the "
+                f"contrast divides by it, so zero or a negative value leaves no "
+                f"pixel to divide by."
+            )
+
+        # The detector's background grows with exposure, so one measured
+        # background belongs to one exposure.  A factor other than 1 says the
+        # reference had a different one.  A window has no such limit: it is read
+        # off each spectrum separately.
+        if (bg_spectrum is not None and reference is not None
+                and reference_scale not in (None, 1)):
+            raise ValueError(
+                f"bg_spectrum cannot be combined with reference_scale="
+                f"{reference_scale!r}. bg_spectrum is one measured background, "
+                f"taken at one exposure, and it would be subtracted from both "
+                f"the sample and the reference; a detector background changes "
+                f"with exposure, so it is wrong for a reference taken at "
+                f"another. Use bg_region_nm / bg_region_eV instead: they read "
+                f"the background of each spectrum from that spectrum itself."
+            )
+
+        # A reference loaded with a background of its own has no pedestal left.
+        # A window on this scan is still right: a second window mean is zero.
+        if getattr(reference, "spectra_bg", None) is not None:
+            if bg_spectrum is not None:
+                raise ValueError(
+                    "reference is already background-subtracted, and bg_spectrum "
+                    "would be subtracted from it a second time. Load the reference "
+                    "without a background: every background given to this scan is "
+                    "taken off the reference as well."
+                )
+            if bg_region_nm is None and bg_region_eV is None:
+                raise ValueError(
+                    "reference is background-subtracted but this scan is not, so "
+                    "the contrast would compare light alone with light plus "
+                    "background. Give this scan bg_region_nm / bg_region_eV, "
+                    "which is taken off the reference as well, or load the "
+                    "reference without a background."
                 )
 
 
@@ -4078,31 +4126,8 @@ class _SpectralSweep(_Sweep):
         Raises
         ------
         ValueError
-            If an auxiliary spectrum is not on this scan's wavelength axis, if
-            *reference_scale* is not a positive finite number, or if
-            *bg_spectrum* is given with a reference that has already had a
-            background taken off it.
+            If an auxiliary spectrum is not on this scan's wavelength axis.
         """
-        if reference_scale is not None and not (
-                np.isfinite(reference_scale) and reference_scale > 0):
-            raise ValueError(
-                f"reference_scale must be a positive number, got "
-                f"{reference_scale!r}. It multiplies the reference before the "
-                f"contrast divides by it, so zero or a negative value leaves no "
-                f"pixel to divide by."
-            )
-        # A SingleSpectrum loaded with a window of its own has no pedestal left,
-        # so a measured background would take the reference below zero.  The
-        # window route needs no such check: a second window mean is zero.
-        if bg_spectrum is not None and getattr(reference, "spectra_bg",
-                                               None) is not None:
-            raise ValueError(
-                "reference is already background-subtracted, and bg_spectrum "
-                "would be subtracted from it a second time. Load the reference "
-                "without bg_region_nm / bg_region_eV: every background given to "
-                "this scan is taken off the reference as well."
-            )
-
         self.apply_jacobian  = apply_jacobian
         self.contrast_mode   = contrast
         self.reference_scale = reference_scale
@@ -4273,9 +4298,10 @@ class _SpectralSweep(_Sweep):
             self.reference_guarded = None
             self.contrast_reference = None
         else:
-            # The same backgrounds off the reference, then the exposure factor:
-            # k·(R − B), not k·R − B.  The pedestal belongs to the detector, so it
-            # does not grow with the exposure that k accounts for.
+            # The same backgrounds off the reference, then the factor: k·(R − B),
+            # with B the reference's own background.  A window mean always is; a
+            # bg_spectrum is only when k is 1, which _check_spectral_arguments
+            # has already required.
             # [:, None] / [:, 0]: one column, so both arrays take the same path.
             scale = 1.0 if self.reference_scale is None else float(self.reference_scale)
             self.contrast_reference = scale * self._subtract_backgrounds(
@@ -4815,7 +4841,9 @@ class ACSpectralSweep(_SpectralSweep):
         from a window of the spectrum itself, this removes wavelength-dependent
         structure — a dark frame or stray-light reference.  Applies to PL and
         reflectance alike.  Must be on this scan's wavelength axis; a mismatch
-        raises rather than resampling.
+        raises rather than resampling.  Take it at the same exposure as this
+        scan: the detector's background changes with exposure.  For the same
+        reason it is refused beside a *reference_scale* other than 1.
     reference : path, SingleSpectrum, sweep or array, optional
         Reference spectrum against which to form a **contrast** — for
         reflectance, the bare-substrate measurement.  Supplying it is what opts
@@ -4824,17 +4852,21 @@ class ACSpectralSweep(_SpectralSweep):
         or as many points as this scan, used point by point.  Give it **as measured**: *bg_region_nm* / *bg_region_eV* and
         *bg_spectrum* are taken off the reference exactly as they are off the
         sample, because a pedestal left in either one biases the ratio.  A
-        *cosmic_rays* repair is not applied to it.
+        reference loaded with a background of its own is refused unless this scan
+        is given *bg_region_nm* / *bg_region_eV*.  A *cosmic_rays* repair is not
+        applied to it.
+
+        **It must share the sample's exposure time and light power.** Neither
+        difference shows in the result, and no export records the exposure time,
+        so matching it is the caller's responsibility.
     reference_scale : float, optional
         Multiplies the background-corrected *reference* before the contrast is
-        formed, so the detector's pedestal is assumed not to depend on the
-        exposure.  Needed when the
-        reference was **not** acquired at the same integration time and
-        excitation power as the sample, because for a reference scaled by *k*,
-        ``(S − kR)/(kR)`` is a *biased* contrast rather than a rescaled one.  A
-        2-row reference CSV carries no parameter rows, so the package cannot
-        check this and cannot correct for it: matching the acquisition, or
-        supplying the ratio here, is the caller's responsibility.
+        formed, for a reference that was **not** acquired at the exposure time and
+        light power of the sample: 2 for a reference taken at half the exposure.
+        Left out, such a reference gives a *biased* contrast rather than a
+        rescaled one.  Subtract the background with *bg_region_nm* /
+        *bg_region_eV*, which read it off each spectrum separately; a
+        *bg_spectrum* belongs to one exposure and is refused here.
     contrast : {"contrast", "ratio"}
         Which contrast to form when *reference* is given — ``(S − R)/R`` or
         ``S/R``.  See :func:`~leman.processing.spectral_contrast`.
@@ -5214,7 +5246,8 @@ class ACSpectralSweep(_SpectralSweep):
         curated_units   : dict  = None,
         roi             : int   = None,
     ):
-        self._check_spectral_arguments(bg_region_nm, bg_region_eV, cosmic_rays)
+        self._check_spectral_arguments(bg_region_nm, bg_region_eV, cosmic_rays,
+                                       bg_spectrum, reference, reference_scale)
 
         # --- Decode, and settle everything independent of the spectral axis ---
         payload = self._decode_and_describe(
@@ -5642,7 +5675,8 @@ class BTSpectralSweep(_SpectralSweep):
         curated_scales  : dict  = None,
         curated_units   : dict  = None,
     ):
-        self._check_spectral_arguments(bg_region_nm, bg_region_eV, cosmic_rays)
+        self._check_spectral_arguments(bg_region_nm, bg_region_eV, cosmic_rays,
+                                       bg_spectrum, reference, reference_scale)
 
         # --- Decode, and settle everything independent of the spectral axis ---
         payload = self._decode_and_describe(
@@ -6152,7 +6186,8 @@ class SyntheticSpectralSweep(_SpectralSweep):
         contrast        : str   = "contrast",
         apply_jacobian  : bool  = False,
     ):
-        self._check_spectral_arguments(bg_region_nm, bg_region_eV, cosmic_rays)
+        self._check_spectral_arguments(bg_region_nm, bg_region_eV, cosmic_rays,
+                                       bg_spectrum, reference, reference_scale)
 
         # Checked and copied before anything else, so the shared steps below
         # see arrays in the shape every decoder returns.  _decode hands this

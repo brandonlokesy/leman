@@ -132,6 +132,9 @@ dual-gate anti-symmetric sweep buys.
   polarity.
 - Background comes off **both** arrays before the ratio — a pedestal in either biases a
   contrast non-linearly.
+- **The detector background changes with exposure time**, so each spectrum needs the
+  background of its own exposure. A dark window in the spectrum itself always is that; a
+  separately measured background is only for spectra taken at its exposure.
 - A grid mismatch between sample and reference is refused rather than interpolated:
   resampling changes the numbers and smooths the data.
 

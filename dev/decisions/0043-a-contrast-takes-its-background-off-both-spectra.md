@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Accepted |
+| **Status** | Accepted · point 3 superseded by 0049 |
 | **Date** | 2026-12-27 |
 | **Audit** | A32 |
 
