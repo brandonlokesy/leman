@@ -2327,6 +2327,13 @@ opened 2026-12-27.*
 - `roi`, `bg_region` and `bg_stat` are undocumented on several diffusion and plotting
   functions (S4).
 
+**C13. The recipe for rebuilding a contrast from an archive leaves out its corrections.**
+**[FIXED — 2026-12-28]** **S1** **[verified by running]** `docs/api/hdf5.md` passed back
+`reference` alone. That was enough while `read_sweep` returned the reference with its scale
+folded in; since **A32** it returns the measured spectrum and the factor separately, so
+`reference_scale=2` gave S/R 1.054 where the scan had 0.527. *Fixed:* the recipe passes back
+everything the archive records, and a test runs the code block of the page.
+
 
 ## D. Duplication
 

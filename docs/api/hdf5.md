@@ -22,11 +22,18 @@ loader, rather than called directly.
     than paths, so a contrast can still be rebuilt from the archive alone:
 
     ```python
-    back = ACSpectralSweep("scan.h5", spectra_type="R")
+    saved = ACSpectralSweep("scan.h5", spectra_type="R").source_metadata
     again = ACSpectralSweep(
         "scan.h5", spectra_type="R",
-        reference=back.source_metadata["reference"],
+        contrast=saved["contrast_mode"],
+        # Everything the contrast was made with; None for what was not used.
+        **{name: saved.get(name) for name in (
+            "reference", "reference_scale", "bg_region_nm", "bg_spectrum",
+            "cosmic_rays")},
     )
     ```
+
+    The reference is stored as it was measured. Leaving out its scale, or the
+    background that was subtracted, gives a different contrast.
 
 ::: leman.hdf5

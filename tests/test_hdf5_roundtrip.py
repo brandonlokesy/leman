@@ -10,7 +10,9 @@ Reuses the synthetic CSV builder from test_loaders rather than forking a second
 copy of the export layout.
 """
 
+import textwrap
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -541,3 +543,23 @@ def test_read_sweep_returns_the_payload_contract(scan, tmp_path):
     # axis_kind is how the loader rejects an .h5 of the wrong measured axis, the
     # way a header does for a CSV.
     assert payload["axis_kind"] == "wavelength"
+
+
+@pytest.mark.parametrize("options", [
+    {"reference_scale": 2.0},
+    {"reference_scale": 2.0, "bg_region_nm": (800.0, 802.0), "contrast": "ratio"},
+    {"bg_spectrum": np.full(10, 2.0), "cosmic_rays": {"sigma_threshold": 5.0}},
+], ids=["scale", "scale and window", "measured background and repair"])
+def test_the_documented_recipe_rebuilds_the_contrast(tmp_path, options):
+    # Runs the code block of the page itself, so the page cannot fall behind.
+    page  = Path(__file__).parents[1] / "docs" / "api" / "hdf5.md"
+    block = page.read_text(encoding="utf-8").split("```python")[1].split("```")[0]
+    csv   = tmp_path / "scan.csv"
+    make_spectral_csv(csv)
+    scan  = ACSpectralSweep(str(csv), spectra_type="R",
+                            reference=np.linspace(50.0, 60.0, 10), **options)
+    path  = Path(scan.to_hdf5(tmp_path / "scan.h5"))
+    names = {"ACSpectralSweep": ACSpectralSweep}
+    exec(textwrap.dedent(block).replace("scan.h5", path.as_posix()), names)
+    assert np.isfinite(scan.contrast).any()
+    assert np.allclose(names["again"].contrast, scan.contrast, equal_nan=True)
