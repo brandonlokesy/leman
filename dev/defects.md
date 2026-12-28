@@ -1414,10 +1414,9 @@ Documented on the `Returns` block, which now says non-finite cells are masked an
 part in the colour limits or in `rescale_img`'s range — the caller-facing half of the
 same fact `plot_image` states on its `img` parameter.
 
-*Not addressed, and adjacent:* `smooth_median` still spreads a non-finite cell across its
-footprint, so `median_kernel > 1` on a block holding a guarded column widens that column
-by the kernel. Whether the median filter should skip non-finite pixels is its own
-question, in `processing`, not in the plotting call.
+*Not addressed here, and adjacent:* `smooth_median` spread a non-finite cell across its
+footprint, so `median_kernel > 1` on a block holding a guarded column widened that column
+by the kernel. Fixed in `processing` as **A72**.
 
 **A31. `fit_scan_peak` can return a peak 18 eV wide, and nothing it reports says so.**
 — *open, reported 2026-08-31*
@@ -1803,9 +1802,17 @@ no wavelength axis to be checked, and `SyntheticSpectralSweep` reads one in the 
 not in that of `best_spectra`. The docstring of `subtract_spectrum` no longer calls a
 substrate reference a background.
 
-**A75. A map can draw a short return over itself.** — *open* **S1, picture only.**
-**[verified by running]** The other side of **A71**: a return shorter than half the largest
-step is not recognised. It takes very uneven steps, as in a log-spaced power sweep that goes
+**A75. The check for a sweep that turns back is wrong both ways on some sweeps.** — *open*
+**[verified by running]** The other side of **A71**.
+
+*It refuses fine one-way sweeps* (**S2**). Where the steps are smaller than the meter's
+scatter, the largest step is itself scatter. Of 150 simulated power sweeps from 1 to 100 at
+0.5% noise, 54% are drawn with 200 settings and none with 400. Allowing also a retreat of 5%
+of the travel draws 97% or more of every case tried, and gives up returns shorter than that.
+
+*It draws a short return over itself* (**S1, picture only**). A return shorter than half the
+largest step is not recognised, and one stray reading at either end of a full loop makes the
+largest step large enough to hide the loop. Otherwise it takes very uneven steps, as in a log-spaced power sweep that goes
 down and comes back part of the way: 100, 50, 20, 10, 5, 2, 1, 2, 5, 10 is drawn, with the
 second 2, 5 and 10 over the first. Whether the group measures such sweeps is not settled. If
 it does, the rule needs the scatter of the readings at one setting, not only their steps.
@@ -1819,8 +1826,11 @@ may not want it offered. It stays as `0043` has it until that is settled. For th
   complexes in charge-tunable monolayer WSe2", *Nature Communications* (2025),
   doi:10.1038/s41467-025-65731-x (data: doi:10.14459/2025mp1793118) take a detector background
   stored in each file off the sample and off the reference, divide each by its exposure time,
-  and form `(S − R)/R`. With `reference_scale` set to the ratio of the exposures the package
-  gives the same numbers on the data of figures 1, 2 and 3.
+  and form `(S − R)/R`. `k·(R − B)` with `k` the ratio of the exposures gives the same numbers
+  on the data of figures 1, 2 and 3. For figures 2 and 3 the loaders refuse it, because the
+  exposures differ (22 s with 30 s, 8 s with 10 s) and `0049` keeps `bg_spectrum=` to one
+  exposure. On their detector the background at 22 s and at 30 s is the same, 106.05 and 106.03
+  counts, so whether it depends on the exposure is a property of the detector.
 - **How much it matters depends on the signal.** In figure 1 the background is 2–8% of the
   reference between 1.6 and 1.8 eV and moves the contrast by at most 0.03. On the committed
   pair it is 625 of about 1500 counts, and leaving it in halves the contrast: +0.185 against
