@@ -47,8 +47,8 @@ closes the `ACImgSweep` pass; **A19–A21 fixed 2026-08-17/18** on
 `fix/nest-level-separation`; **A23 fixed 2026-08-18**; **A25 and A29 fixed
 2026-08-25**, the two Raman-loader entries, taken as two changes.
 **A26** was fixed in `dba1491`. **A18**, **A24**, **A27**, **A32–A54** and **A70–A74** were **fixed
-2026-12-27/28** on `fix/claude-oneshots`. **A22**, **A28**, **A31**, **A55–A69** and **A75**
-are open.)*
+2026-12-27/28** on `fix/claude-oneshots`. **A22**, **A28**, **A31**, **A55–A69**, **A75** and
+**A76** are open.)*
 
 **A1. `processing.remove_cosmic_rays` cannot be called at all.** **[FIXED — 2026-07-28, e77fabf]**
 `remove_cosmic_rays`'s replacement loop referenced `cosmic_mask`, which was never defined — the
@@ -1807,6 +1807,30 @@ step is not recognised. It takes very uneven steps, as in a log-spaced power swe
 down and comes back part of the way: 100, 50, 20, 10, 5, 2, 1, 2, 5, 10 is drawn, with the
 second 2, 5 and 10 over the first. Whether the group measures such sweeps is not settled. If
 it does, the rule needs the scatter of the readings at one setting, not only their steps.
+
+**A76. Whether a contrast should take a background, and what to do near the dark level.** —
+*open, waiting on a decision* **S1 at low signal.** **[verified by running]** Brandon,
+2026-12-28: the group does not usually subtract a background from a reflectance contrast, and
+may not want it offered. It stays as `0043` has it until that is settled. For the decision:
+
+- **Published practice subtracts it.** The notebooks of Dijkstra et al., "Ten-valley excitonic
+  complexes in charge-tunable monolayer WSe2", *Nature Communications* (2025),
+  doi:10.1038/s41467-025-65731-x (data: doi:10.14459/2025mp1793118) take a detector background
+  stored in each file off the sample and off the reference, divide each by its exposure time,
+  and form `(S − R)/R`. With `reference_scale` set to the ratio of the exposures the package
+  gives the same numbers on the data of figures 1, 2 and 3.
+- **How much it matters depends on the signal.** In figure 1 the background is 2–8% of the
+  reference between 1.6 and 1.8 eV and moves the contrast by at most 0.03. On the committed
+  pair it is 625 of about 1500 counts, and leaving it in halves the contrast: +0.185 against
+  +0.380 over 690–760 nm. Nothing warns.
+- **Near the dark level the contrast is noise.** A pixel is blanked only where `R − B` is zero
+  or negative. With a window at 775–781 nm, 48 more pixels of the committed pair lie within
+  three standard deviations of zero, and their contrasts run from −10 to +13.5, where the rest
+  of the spectrum stays between −0.84 and 1.66. `spectral_contrast` has `min_reference=` for
+  this; the loaders do not offer it.
+- **They subtract a second background, from the contrast itself:** its mean over the gate
+  voltages that show no feature, which removes interference fringes. The package has no such
+  step, and `bg_spectrum=` is not it.
 
 
 ## B. Dead parameters — accepted, documented, silently ignored

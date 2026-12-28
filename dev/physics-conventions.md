@@ -131,6 +131,11 @@ dual-gate anti-symmetric sweep buys.
   parameter rows and no AttoCube export records the exposure time, so matching those, or
   supplying the ratio explicitly, is the caller's responsibility. Same shape of problem as
   gate polarity.
+- **"Background" names two different subtractions.** The detector's dark response comes off
+  the counts before the ratio; that is what `bg_spectrum=` and `bg_region_*=` do. A baseline
+  that flattens the contrast, such as interference fringes, comes off the contrast after the
+  ratio, and the package has no step for it. A slope in the light source is neither: it
+  multiplies both spectra and divides out. See **A76** in `dev/defects.md`.
 - Background comes off **both** arrays before the ratio — a pedestal in either biases a
   contrast non-linearly.
 - **The detector background changes with exposure time**, so each spectrum needs the
