@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import pytest
+from scipy.optimize import OptimizeWarning
 
 from leman.fitting import (
     AmplitudeScalingResult,
@@ -371,12 +372,13 @@ class TestAllNanSigma:
         E   = -3e-4 * ef + 1.5 + rng.normal(0, 1e-4, 30)
         sig = np.full(30, np.nan)
 
-        slope, slope_err, intercept, intercept_err = _dipole_wls(ef, E, sig)
+        slope, slope_err, intercept, intercept_err, chi2 = _dipole_wls(ef, E, sig)
         assert np.isfinite(slope)
         assert np.isfinite(slope_err)
         assert slope_err > 0
         assert np.isfinite(intercept)
         assert np.isfinite(intercept_err)
+        assert np.isnan(chi2)             # nothing to compare the scatter with
 
     def test_bootstrap_all_nan_gives_finite_errors(self):
         rng_data = np.random.default_rng(42)
@@ -384,7 +386,7 @@ class TestAllNanSigma:
         E   = -3e-4 * ef + 1.5 + rng_data.normal(0, 1e-4, 30)
         sig = np.full(30, np.nan)
 
-        slope, slope_err, intercept, intercept_err = _dipole_bootstrap(
+        slope, slope_err, intercept, intercept_err, chi2 = _dipole_bootstrap(
             ef, E, sig, n_bootstrap=500, rng=np.random.default_rng(0),
         )
         assert np.isfinite(slope)
@@ -949,3 +951,97 @@ def test_only_the_two_line_fits_that_give_an_uncertainty_are_offered(extract):
     )
     with pytest.raises(ValueError, match=r"'minmax'.*\('wls', 'bootstrap'\)"):
         extract(track, index_ranges=[(0, 4)], fit_method="minmax")
+
+
+# ---------------------------------------------------------------------------
+# The uncertainty of a line, when the points scatter by more than their error bars
+# ---------------------------------------------------------------------------
+
+_EF    = np.linspace(-75.0, 75.0, 16)
+_SIGMA = 1e-4                                             # eV, on every peak energy
+
+
+def _line_track(scatter, sigma=_SIGMA, seed=0):
+    noise = np.random.default_rng(seed).normal(0.0, 1.0, _EF.size) * scatter
+    n     = _EF.size
+    return PeakTrack(
+        sweep_values=_EF, sweep_label=r"$E_F$", sweep_unit="mV/nm",
+        peak_energies=1.33 - 5e-4 * _EF + noise, peak_amplitudes=np.ones(n),
+        peak_errors=np.broadcast_to(np.asarray(sigma, float), (n,)).copy(),
+        converged=np.ones(n, bool), method="lorentzian+constant",
+    )
+
+
+def _segment(track, **kwargs):
+    return extract_dipole_lengths(track, index_ranges=[(0, _EF.size - 1)],
+                                  **kwargs).segments[0]
+
+
+_METHODS = [dict(fit_method="wls"),
+            dict(fit_method="bootstrap", n_bootstrap=400)]
+
+
+@pytest.mark.parametrize("method", _METHODS, ids=["wls", "bootstrap"])
+def test_the_quoted_uncertainty_is_the_spread_of_repeated_measurements(method):
+    # The definition of an error bar: repeat the measurement and see how far the answer
+    # moves. The points scatter five times further than the error bars they carry.
+    many   = 40 if method["fit_method"] == "bootstrap" else 400
+    if "n_bootstrap" in method:
+        method = dict(method, n_bootstrap=60, rng=np.random.default_rng(1))
+    fits   = [_segment(_line_track(5 * _SIGMA, seed=s), **method) for s in range(many)]
+    spread = np.std([f.dipole_length for f in fits])
+    quoted = np.sqrt(np.mean([f.dipole_length_err ** 2 for f in fits]))
+    assert quoted == pytest.approx(spread, rel=0.3)
+    assert np.mean([f.reduced_chi2 for f in fits]) == pytest.approx(25.0, rel=0.2)
+
+
+@pytest.mark.parametrize("scatter", [0.2, 1.0, 5.0])
+def test_the_uncertainty_is_the_default_one_of_a_weighted_fit(scatter):
+    # np.polyfit scales by the reduced chi-squared too, in both directions, and
+    # shares no code with curve_fit.
+    sigma = _SIGMA * np.linspace(0.5, 2.0, _EF.size)
+    track = _line_track(scatter * sigma, sigma)
+    coef, cov = np.polyfit(_EF, track.peak_energies, 1, w=1 / sigma, cov=True)
+    result = _segment(track)
+    assert result.slope         == pytest.approx(coef[0])
+    assert result.slope_err     == pytest.approx(np.sqrt(cov[0, 0]), rel=1e-4)
+    assert result.intercept_err == pytest.approx(np.sqrt(cov[1, 1]), rel=1e-4)
+
+
+@pytest.mark.filterwarnings("ignore:Covariance of the parameters")
+@pytest.mark.parametrize("method", _METHODS, ids=["wls", "bootstrap"])
+def test_two_points_give_a_slope_and_no_uncertainty(method):
+    result = extract_dipole_lengths(_line_track(_SIGMA), index_ranges=[(0, 1)],
+                                    **method).segments[0]
+    assert np.isfinite(result.dipole_length)
+    assert np.isnan([result.slope_err, result.intercept_err,
+                     result.dipole_length_err, result.reduced_chi2]).all()
+
+
+def test_the_length_itself_does_not_depend_on_the_scatter_rule():
+    track = _line_track(5 * _SIGMA)
+    slope = np.polyfit(_EF, track.peak_energies, 1)[0]    # equal weights here
+    assert _segment(track).dipole_length == pytest.approx(1000.0 * abs(slope))
+
+
+def test_points_without_an_error_bar_are_not_counted():
+    sigma     = np.full(_EF.size, _SIGMA)
+    sigma[3:] = np.nan                                    # three points, one to spare
+    track     = _line_track(_SIGMA, sigma)
+    result    = _segment(track)
+    coef, cov = np.polyfit(_EF[:3], track.peak_energies[:3], 1, cov=True)
+    assert result.slope_err == pytest.approx(np.sqrt(cov[0, 0]), rel=1e-4)
+    sigma[2]  = np.nan                                    # two: any line fits
+    with pytest.warns(OptimizeWarning):
+        assert np.isnan(_segment(_line_track(_SIGMA, sigma)).reduced_chi2)
+
+
+def test_both_numbers_are_printed():
+    track = _line_track(5 * _SIGMA)
+    dipole = extract_dipole_lengths(track, index_ranges=[(0, _EF.size - 1)])
+    shift  = extract_energy_shift(track, index_ranges=[(0, _EF.size - 1)])
+    chi2   = f"{dipole.segments[0].reduced_chi2:.3g}"
+    assert f"Reduced χ²    : {chi2} (uncertainties ×" in repr(dipole.segments[0])
+    assert f"χ²ᵣ = {chi2}" in repr(dipole) and f"χ²ᵣ = {chi2}" in repr(shift)
+    assert f"χ²ᵣ={chi2}" in repr(shift.segments[0])
+    assert shift.segments[0].slope_err == dipole.segments[0].slope_err

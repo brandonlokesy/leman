@@ -46,8 +46,8 @@ with E14; **A10 and A7 fixed 2026-08-07**; **A9 and B1 both fixed 2026-08-10**, 
 closes the `ACImgSweep` pass; **A19–A21 fixed 2026-08-17/18** on
 `fix/nest-level-separation`; **A23 fixed 2026-08-18**; **A25 and A29 fixed
 2026-08-25**, the two Raman-loader entries, taken as two changes.
-**A26** was fixed in `dba1491`. **A18**, **A24**, **A27**, **A32–A53** and **A70** were **fixed
-2026-12-27/28** on `fix/claude-oneshots`. **A22**, **A28**, **A31** and **A54–A69** are
+**A26** was fixed in `dba1491`. **A18**, **A24**, **A27**, **A32–A54** and **A70** were **fixed
+2026-12-27/28** on `fix/claude-oneshots`. **A22**, **A28**, **A31** and **A55–A69** are
 open.)*
 
 **A1. `processing.remove_cosmic_rays` cannot be called at all.** **[FIXED — 2026-07-28, e77fabf]**
@@ -1624,11 +1624,12 @@ for a descending axis.
 through every error bar. Real data has no such line, the program is infeasible, and both
 slopes fall back to the same value. *Fix:* remove the method (agreed with Brandon).
 
-**A54. The dipole uncertainty ignores how far the points lie from the line.** — *open*
-**S1** **[verified by running]** `_dipole_wls` uses `absolute_sigma=True`, so only the
-per-point centre errors enter. On `examples/data/stark-shift` that gives ±0.0006 nm with a
-reduced χ² of 10.5. *Fix, pending confirmation:* scale by √χ²ᵣ when it exceeds 1 and report
-χ²ᵣ beside it.
+**A54. The dipole uncertainty ignores how far the points lie from the line.**
+**[FIXED — 2026-12-28]** **S1** **[verified by running]** `_dipole_wls` used
+`absolute_sigma=True`, so only the per-point centre errors entered. On
+`examples/data/stark-shift` that gave ±0.0006 nm with a reduced χ² of 10.5. *Fixed:* the
+error is `curve_fit`'s default, which follows the scatter (±0.0019 nm), and χ²ᵣ is reported
+beside it (`dev/decisions/0051`).
 
 #### Waiting on a decision
 
@@ -3272,8 +3273,8 @@ work and should ride along with E3/E11. **E10** is questions only Brandon can an
 nothing above depends on them, but every task touching data paths or notebooks does.
 
 **Opened 2026-12-27 by the full audit:** **A32–A68** and **C12**. Taken in the order they
-are numbered: **A32–A53**, and with them **A18**, **A24**, **A27** and **D3**, are fixed.
-**A54** waits for a confirmation, **A22** and **A55–A63** for a decision each. **A64–A69**
+are numbered: **A32–A54**, and with them **A18**, **A24**, **A27** and **D3**, are fixed.
+**A22** and **A55–A63** wait for a decision each. **A64–A69**
 and **C12** are edge cases and text, to be taken by whatever next edits their function.
 
 ## Possible future work

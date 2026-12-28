@@ -1848,6 +1848,14 @@ class DipoleResult:
         Linear-fit method used: ``"wls"`` or ``"bootstrap"``.
     n_bootstrap : int or None
         Number of bootstrap iterations. ``None`` unless ``method="bootstrap"``.
+    reduced_chi2 : float
+        How far the points sit from the line compared with their own error bars:
+        the mean of ``((E - line) / peak_error)**2`` over the points less the two
+        fitted parameters. About 1 when the error bars account for the scatter,
+        above 1 when the points scatter by more. ``slope_err``, ``intercept_err``
+        and ``dipole_length_err`` follow the scatter, so they are its square root
+        times what the error bars alone would give. ``NaN`` when the peaks have no
+        error bars or only two points were fitted.
     """
     ef                    : np.ndarray
     peak_energies         : np.ndarray
@@ -1864,6 +1872,7 @@ class DipoleResult:
     converged_mask        : np.ndarray
     method                : str = "wls"
     n_bootstrap           : int = None   # only meaningful for method="bootstrap"
+    reduced_chi2          : float = np.nan
 
     def __repr__(self) -> str:
         method_str = self.method
@@ -1876,11 +1885,24 @@ class DipoleResult:
             f"  Slope dE/dF   : {self.slope:.4e} ± {self.slope_err:.2e} eV/(mV/nm)\n"
             f"  Intercept E₀  : {self.intercept:.4f} ± {self.intercept_err:.4f} eV\n"
             f"  R²            : {self.r_squared:.4f}\n"
+            f"  Reduced χ²    : {_chi2_text(self.reduced_chi2)}\n"
             f"  Peak model    : {self.peak_model}\n"
             f"  Method        : {method_str}\n"
             f"  Sweep points  : {self.converged_mask.sum()} of {len(self.converged_mask)} used"
         )
 
+
+
+def _chi2_text(chi2: float) -> str:
+    """A reduced χ² for a ``__repr__``, saying what it did to the uncertainties."""
+    if not np.isfinite(chi2):
+        return "not available"
+    return f"{chi2:.3g} (uncertainties × {np.sqrt(chi2):.2g})"
+
+
+def _has_sigma(sigma: np.ndarray) -> np.ndarray:
+    """Which points carry an error bar that can weight them."""
+    return np.isfinite(sigma) & (sigma > 0)
 
 
 def _dipole_wls(
@@ -1891,45 +1913,44 @@ def _dipole_wls(
     """
     Weighted least squares (WLS / χ² minimisation) linear fit.
 
-    Each point is weighted by 1/σ², and ``absolute_sigma=True`` ensures
-    the covariance matrix has correct physical units so slope_err is a
-    genuine 1-sigma uncertainty in eV/(mV/nm).
+    Each point is weighted by 1/σ², and the uncertainties are the ones
+    :func:`scipy.optimize.curve_fit` gives by default (``absolute_sigma=False``):
+    the σ set the weights, and the scatter of the points about the line sets the
+    size.  That is the covariance of the σ alone times the reduced χ².
 
-    Points with NaN sigma are given a very large sigma (effectively zero
-    weight) so they don't influence the fit but don't cause it to fail.
-    Falls back to unweighted polyfit if curve_fit fails.
+    Points without a σ are left out when at least two others have one; they would
+    carry no weight and still be counted as measurements.  With fewer than two,
+    every point is fitted alike.
 
     Returns
     -------
-    slope, slope_err, intercept, intercept_err
+    slope, slope_err, intercept, intercept_err, reduced_chi2
+        All but the slope and intercept are ``NaN`` when only two points were
+        fitted: a line passes through both, so there is no scatter to read.
+        ``reduced_chi2`` is ``NaN`` too when the points were fitted without a σ.
     """
-    # When all sigmas are NaN (e.g. argmax-tracked peaks with no per-point
-    # errors), omit sigma so curve_fit estimates covariance from residuals.
-    all_nan = not np.any(np.isfinite(sig_fit))
-    if all_nan:
-        try:
-            popt, pcov = curve_fit(_linear, ef_fit, E_fit)
-            slope, intercept         = popt
-            slope_err, intercept_err = np.sqrt(np.diag(pcov))
-        except (RuntimeError, ValueError):
-            warnings.warn("WLS fit failed; falling back to unweighted polyfit.")
-            slope, intercept         = np.polyfit(ef_fit, E_fit, 1)
-            slope_err = intercept_err = np.nan
-        return slope, slope_err, intercept, intercept_err
+    weighted = _has_sigma(sig_fit)
+    if weighted.sum() < 2:
+        x, y, sigma = ef_fit, E_fit, None
+    else:
+        x, y, sigma = ef_fit[weighted], E_fit[weighted], sig_fit[weighted]
 
-    sig_safe = np.where(np.isfinite(sig_fit), sig_fit, 1e10)
     try:
-        popt, pcov = curve_fit(
-            _linear, ef_fit, E_fit,
-            sigma=sig_safe, absolute_sigma=True,
-        )
+        popt, pcov = curve_fit(_linear, x, y, sigma=sigma, absolute_sigma=False)
         slope, intercept         = popt
         slope_err, intercept_err = np.sqrt(np.diag(pcov))
     except (RuntimeError, ValueError):
         warnings.warn("WLS fit failed; falling back to unweighted polyfit.")
-        slope, intercept         = np.polyfit(ef_fit, E_fit, 1)
+        slope, intercept         = np.polyfit(x, y, 1)
         slope_err = intercept_err = np.nan
-    return slope, slope_err, intercept, intercept_err
+
+    dof  = x.size - 2                         # two parameters taken from the points
+    chi2 = np.nan
+    if dof < 1:
+        slope_err = intercept_err = np.nan    # curve_fit reports infinity here
+    elif sigma is not None:
+        chi2 = float(np.sum(((y - _linear(x, slope, intercept)) / sigma) ** 2) / dof)
+    return slope, slope_err, intercept, intercept_err, chi2
 
 
 def _dipole_bootstrap(
@@ -1942,19 +1963,18 @@ def _dipole_bootstrap(
     """
     Bootstrap resampling of the linear slope.
 
-    For each iteration, each energy point is perturbed by a Gaussian
-    draw scaled by its 1-sigma uncertainty:
+    For each iteration, each energy point is perturbed by a Gaussian draw
+    scaled by its 1-sigma uncertainty, widened or narrowed to the scatter the
+    points really have about the line:
 
-        E'_i = E_i + ε_i,   ε_i ~ N(0, σ_i)
+        E'_i = E_i + ε_i,   ε_i ~ N(0, σ_i·√χ²ᵣ)
 
     A weighted least squares line is then fitted to the perturbed dataset.
     The slope uncertainty is the standard deviation of the resulting slope
     distribution. The best-fit slope and intercept come from a single WLS
     fit to the unperturbed data.
 
-    Points with NaN σ receive zero perturbation (their uncertainty is
-    unknown, so they are kept fixed) and very large sigma in the WLS
-    weight (effectively zero weight).
+    Points without a σ are treated as in :func:`_dipole_wls`.
 
     Parameters
     ----------
@@ -1966,51 +1986,40 @@ def _dipole_bootstrap(
 
     Returns
     -------
-    slope, slope_err, intercept, intercept_err
+    slope, slope_err, intercept, intercept_err, reduced_chi2
     """
     if rng is None:
         rng = np.random.default_rng()
 
-    slope, _, intercept, _ = _dipole_wls(ef_fit, E_fit, sig_fit)
+    slope, slope_err, intercept, intercept_err, chi2 = _dipole_wls(
+        ef_fit, E_fit, sig_fit)
+    if not np.isfinite(slope_err):
+        # Two points, or a fit that failed: there is no scatter to draw from.
+        return slope, slope_err, intercept, intercept_err, chi2
 
-    all_nan = not np.any(np.isfinite(sig_fit))
+    weighted = _has_sigma(sig_fit)
+    if weighted.sum() < 2:
+        # No per-point errors: perturb every point by the residual scatter and fit
+        # unweighted.  Two parameters came out of the residuals, so n - 2 are left.
+        x, y, sigma = ef_fit, E_fit, None
+        spread      = np.std(y - _linear(x, slope, intercept), ddof=2)
+    else:
+        x, y, sigma = ef_fit[weighted], E_fit[weighted], sig_fit[weighted]
+        spread      = sigma * np.sqrt(chi2)
 
     boot_slopes     = np.empty(n_bootstrap)
     boot_intercepts = np.empty(n_bootstrap)
+    for i in range(n_bootstrap):
+        E_perturbed = y + rng.normal(0.0, spread, size=y.size)
+        try:
+            popt, _ = curve_fit(_linear, x, E_perturbed, sigma=sigma)
+            boot_slopes[i], boot_intercepts[i] = popt
+        except (RuntimeError, ValueError):
+            boot_slopes[i]     = np.nan
+            boot_intercepts[i] = np.nan
 
-    if all_nan:
-        # No per-point errors — perturb by the residual scatter and fit
-        # unweighted, so the bootstrap distribution reflects the data's own
-        # noise level.
-        residuals = E_fit - (slope * ef_fit + intercept)
-        residual_std = float(np.std(residuals, ddof=1)) if len(residuals) > 2 else 0.0
-        for i in range(n_bootstrap):
-            E_perturbed = E_fit + rng.normal(0.0, residual_std, size=len(E_fit))
-            try:
-                popt, _ = curve_fit(_linear, ef_fit, E_perturbed)
-                boot_slopes[i], boot_intercepts[i] = popt
-            except (RuntimeError, ValueError):
-                boot_slopes[i]     = np.nan
-                boot_intercepts[i] = np.nan
-    else:
-        sig_perturb = np.where(np.isfinite(sig_fit), sig_fit, 0.0)
-        sig_wls     = np.where(np.isfinite(sig_fit), sig_fit, 1e10)
-        for i in range(n_bootstrap):
-            E_perturbed = E_fit + rng.normal(0.0, sig_perturb)
-            try:
-                popt, _ = curve_fit(
-                    _linear, ef_fit, E_perturbed,
-                    sigma=sig_wls, absolute_sigma=True,
-                )
-                boot_slopes[i], boot_intercepts[i] = popt
-            except (RuntimeError, ValueError):
-                boot_slopes[i]     = np.nan
-                boot_intercepts[i] = np.nan
-
-    slope_err     = np.nanstd(boot_slopes)
-    intercept_err = np.nanstd(boot_intercepts)
-
-    return slope, slope_err, intercept, intercept_err
+    return (slope, np.nanstd(boot_slopes), intercept, np.nanstd(boot_intercepts),
+            chi2)
 
 
 def extract_dipole_length(
@@ -2067,14 +2076,25 @@ def extract_dipole_length(
         ``"wls"``
             Weighted least squares (χ² minimisation). Each point is
             weighted by 1/σ². The slope uncertainty comes from the
-            covariance matrix with ``absolute_sigma=True``. Statistically
-            optimal when the σ_i are accurate and errors are Gaussian.
+            covariance matrix. Statistically optimal when the σ_i are right
+            relative to each other and errors are Gaussian.
 
         ``"bootstrap"``
             Bootstrap resampling. Perturbs each E_i by a Gaussian draw
-            scaled by σ_i, refits the slope n_bootstrap times, and
+            scaled by σ_i·√χ²ᵣ, refits the slope n_bootstrap times, and
             reports the standard deviation of the slope distribution.
             Makes no assumptions beyond Gaussian per-point errors.
+
+        σ_i is the uncertainty of one lineshape fit, set by the noise of that
+        spectrum. Peak centres usually scatter about the line by more, since a
+        lineshape is only approximate and a sample drifts. With either method
+        σ_i therefore sets only the weight of a point, and the distances of the
+        points from the line set the size of the uncertainty, as
+        :func:`scipy.optimize.curve_fit` does by default. The reduced χ² is
+        returned beside it (:attr:`DipoleResult.reduced_chi2`): a large value says
+        that a straight line may not describe the points, so look at them before
+        quoting the length. Two points leave no distance to measure, and the
+        uncertainty is then ``NaN``.
 
     n_bootstrap : int
         Number of bootstrap iterations. Only used when
@@ -2582,6 +2602,7 @@ class _LinearSegment:
     intercept_err : float
     r_squared     : float
     mask          : np.ndarray
+    reduced_chi2  : float = np.nan
 
 
 def _extract_linear_fits(
@@ -2683,11 +2704,11 @@ def _extract_linear_fits(
 
         try:
             if fit_method == "wls":
-                slope, slope_err, intercept, intercept_err = _dipole_wls(
+                slope, slope_err, intercept, intercept_err, chi2 = _dipole_wls(
                     x_fit, y_fit, sig_fit,
                 )
             else:  # bootstrap
-                slope, slope_err, intercept, intercept_err = _dipole_bootstrap(
+                slope, slope_err, intercept, intercept_err, chi2 = _dipole_bootstrap(
                     x_fit, y_fit, sig_fit,
                     n_bootstrap=n_bootstrap, rng=rng,
                 )
@@ -2699,12 +2720,12 @@ def _extract_linear_fits(
                 UserWarning, stacklevel=stacklevel,
             )
             slope = slope_err = intercept = intercept_err = np.nan
-            r_squared = np.nan
+            r_squared = chi2 = np.nan
 
         segments.append(_LinearSegment(
             slope=slope, slope_err=slope_err,
             intercept=intercept, intercept_err=intercept_err,
-            r_squared=r_squared, mask=mask,
+            r_squared=r_squared, mask=mask, reduced_chi2=chi2,
         ))
 
     return segments
@@ -2758,7 +2779,8 @@ class MultiDipoleResult:
                     f"d = {seg.dipole_length:.4f} ± "
                     f"{seg.dipole_length_err:.4f} nm  "
                     f"({seg.dipole_length_angstrom:.2f} Å)  "
-                    f"R² = {seg.r_squared:.4f}  [{tag}]"
+                    f"R² = {seg.r_squared:.4f}  "
+                    f"χ²ᵣ = {seg.reduced_chi2:.3g}  [{tag}]"
                 )
             else:
                 lines.append(f"  Segment {i} : fit failed  [{tag}]")
@@ -2901,6 +2923,7 @@ def extract_dipole_lengths(
             n_bootstrap            = (
                 n_bootstrap if fit_method == "bootstrap" else None
             ),
+            reduced_chi2           = seg.reduced_chi2,
         ))
 
     return MultiDipoleResult(
@@ -3203,6 +3226,9 @@ class EnergyShiftSegment:
         R² of the linear fit.
     mask          : np.ndarray of bool
         Boolean mask selecting the sweep points in this range.
+    reduced_chi2  : float
+        Scatter of the points about the line against their own error bars; see
+        :class:`DipoleResult`.
     """
     slope         : float
     slope_err     : float
@@ -3210,11 +3236,13 @@ class EnergyShiftSegment:
     intercept_err : float
     r_squared     : float
     mask          : np.ndarray
+    reduced_chi2  : float = np.nan
 
     def __repr__(self) -> str:
         return (
             f"EnergyShiftSegment(slope={self.slope:.4e} "
-            f"± {self.slope_err:.2e}, R²={self.r_squared:.4f})"
+            f"± {self.slope_err:.2e}, R²={self.r_squared:.4f}, "
+            f"χ²ᵣ={self.reduced_chi2:.3g})"
         )
 
 
@@ -3257,7 +3285,8 @@ class EnergyShiftResult:
                 lines.append(
                     f"  Segment {i} : dE/d(sweep) = {seg.slope:.4e} ± "
                     f"{seg.slope_err:.2e}  "
-                    f"R² = {seg.r_squared:.4f}  [{tag}]"
+                    f"R² = {seg.r_squared:.4f}  "
+                    f"χ²ᵣ = {seg.reduced_chi2:.3g}  [{tag}]"
                 )
             else:
                 lines.append(f"  Segment {i} : fit failed  [{tag}]")
@@ -3337,6 +3366,7 @@ def extract_energy_shift(
             slope=seg.slope, slope_err=seg.slope_err,
             intercept=seg.intercept, intercept_err=seg.intercept_err,
             r_squared=seg.r_squared, mask=seg.mask,
+            reduced_chi2=seg.reduced_chi2,
         )
         for seg in fits
     ]

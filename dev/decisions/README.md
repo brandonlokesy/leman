@@ -149,5 +149,6 @@ Ordered by number, which is allocation order — see the `Date` column for chron
 | [0048](0048-the-minmax-slope-method-is-removed.md) | The min/max slope method is removed | 2026-12-28 | Accepted |
 | [0049](0049-a-measured-background-belongs-to-one-exposure.md) | A measured background belongs to one exposure | 2026-12-28 | Accepted |
 | [0050](0050-a-difference-in-light-power-warns.md) | A difference in light power between sample and reference warns | 2026-12-28 | Accepted |
+| [0051](0051-the-scatter-sets-the-error-of-a-line.md) | The scatter of the points sets the error of a fitted line | 2026-12-28 | Accepted |
 
 This table is the one mutable part of the folder.
