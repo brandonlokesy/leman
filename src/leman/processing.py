@@ -155,8 +155,8 @@ def subtract_spectrum(
 
     The counterpart of :func:`subtract_background`, which removes a scalar
     estimated from a window of the same spectrum.  Here the background is a
-    measured spectrum of its own — a dark frame, a stray-light or substrate
-    reference — so it removes wavelength-dependent structure that a flat offset
+    measured spectrum of its own — a dark frame, or stray light — so it
+    removes wavelength-dependent structure that a flat offset
     cannot.  Applies equally to PL and reflectance.
 
     Parameters

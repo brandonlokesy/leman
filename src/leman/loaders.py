@@ -4053,7 +4053,8 @@ class _SpectralSweep(_Sweep):
         ValueError
             If both background windows are given; if ``cosmic_rays`` carries a
             key :func:`processing.remove_cosmic_rays` does not accept; if
-            *reference_scale* is not a positive finite number; or if the
+            *reference_scale* is not a positive finite number; if *bg_spectrum*
+            holds several spectra beside a *reference*; or if the
             backgrounds given would leave the sample and the reference corrected
             differently.
         """
@@ -4096,6 +4097,16 @@ class _SpectralSweep(_Sweep):
                 f"with exposure, so it is wrong for a reference taken at "
                 f"another. Use bg_region_nm / bg_region_eV instead: they read "
                 f"the background of each spectrum from that spectrum itself."
+            )
+
+        # The dark response does not depend on the sweep point, and a single
+        # reference could not say which of several was its own.
+        if reference is not None and getattr(bg_spectrum, "n_sweeps", 1) > 1:
+            raise ValueError(
+                f"bg_spectrum holds {bg_spectrum.n_sweeps} spectra, and a contrast "
+                f"takes one: it is subtracted from the reference as well as from the "
+                f"sample. Pass a single spectrum, for example their mean, "
+                f"bg.best_spectra.mean(axis=1)."
             )
 
         # A reference loaded with a background of its own has no pedestal left.
@@ -4898,7 +4909,8 @@ class ACSpectralSweep(_SpectralSweep):
         reflectance alike.  Must be on this scan's wavelength axis; a mismatch
         raises rather than resampling.  Take it at the same exposure as this
         scan: the detector's background changes with exposure.  For the same
-        reason it is refused beside a *reference_scale* other than 1.
+        reason it is refused beside a *reference_scale* other than 1.  Beside a
+        *reference* it has to be a single spectrum.
     reference : path, SingleSpectrum, sweep or array, optional
         Reference spectrum against which to form a **contrast** — for
         reflectance, the bare-substrate measurement.  Supplying it is what opts

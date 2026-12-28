@@ -46,7 +46,7 @@ with E14; **A10 and A7 fixed 2026-08-07**; **A9 and B1 both fixed 2026-08-10**, 
 closes the `ACImgSweep` pass; **A19–A21 fixed 2026-08-17/18** on
 `fix/nest-level-separation`; **A23 fixed 2026-08-18**; **A25 and A29 fixed
 2026-08-25**, the two Raman-loader entries, taken as two changes.
-**A26** was fixed in `dba1491`. **A18**, **A24**, **A27**, **A32–A54** and **A70–A73** were **fixed
+**A26** was fixed in `dba1491`. **A18**, **A24**, **A27**, **A32–A54** and **A70–A74** were **fixed
 2026-12-27/28** on `fix/claude-oneshots`. **A22**, **A28**, **A31**, **A55–A69** and **A75**
 are open.)*
 
@@ -1791,6 +1791,15 @@ error bar out of the line, but `converged_mask` still marked them and R² still 
 its error were right. `extract_energy_shift` shares the R². *Fixed:* `_extract_linear_fits`
 chooses the points once, and the fit, R² and `converged_mask` all use that choice. In
 `plot_stark_shift` a point left out is now absent, and in `plot_multi_stark_shift` it is grey.
+
+**A74. A background of several spectra beside a reference fails on array shapes.**
+**[FIXED — 2026-12-28]** **S2** **[verified by running]** Since **A32** the background comes off
+the reference too, and a `bg_spectrum=` sweep of several spectra then met one reference
+spectrum in `subtract_spectrum`: "background must be 1-D or the same shape". Before **A32** it
+loaded, with the background off the sample only. *Fixed:* refused before the file is read, in
+words. `bg_spectrum` is the dark response (Brandon, 2026-12-28), which does not depend on the
+sweep point, so one spectrum serves. The docstring of `subtract_spectrum` no longer calls a
+substrate reference a background.
 
 **A75. A map can draw a short return over itself.** — *open* **S1, picture only.**
 **[verified by running]** The other side of **A71**: a return shorter than half the largest

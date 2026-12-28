@@ -498,3 +498,20 @@ def test_the_committed_pair_has_a_positive_contrast_in_band():
         reference=str(folder / "substrate_26_07_24_18_20_15.csv"))
     band = (s.wavelength >= 690) & (s.wavelength <= 760)
     assert np.nanmedian(s.contrast[band]) == pytest.approx(0.380, abs=0.005)
+
+
+def test_a_contrast_refuses_a_background_of_several_spectra(csv_and_ref):
+    csv, ref = csv_and_ref
+    dark = ACSpectralSweep(str(csv), spectra_type="R")
+    with pytest.raises(ValueError, match=f"holds {N_SWEEPS} spectra"):
+        ACSpectralSweep(str(csv), spectra_type="R", reference=str(ref),
+                        bg_spectrum=dark)
+
+    # The way out that the message names.
+    mean = dark.best_spectra.mean(axis=1)
+    scan = ACSpectralSweep(str(csv), spectra_type="PL", bg_spectrum=mean)
+    assert np.allclose(scan.spectra_bg, scan.spectra - mean[:, None])
+
+    # Without a reference, each spectrum is the background of one sweep point.
+    alone = ACSpectralSweep(str(csv), spectra_type="R", bg_spectrum=dark)
+    assert np.allclose(alone.spectra_bg, 0.0)
