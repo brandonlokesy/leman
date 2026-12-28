@@ -323,7 +323,9 @@ def test_the_refusal_names_the_turning_point(tmp_path):
     np.repeat([1.0, 2.0, 3.0], 4) + 1e-6 * np.resize([0, 1, -1], 12),   # plateaus, µV noise
     np.geomspace(0.1, 300.0, 40) * (1 + 0.01 * np.resize([0, 1, -1], 40)),  # 1 % meter noise
     np.repeat(np.linspace(10, 100, 10), 5) * (1 + 0.01 * np.resize([0, 1, -1], 50)),
-], ids=["up", "down", "held", "plateaus", "noisy log sweep", "noisy repeats"])
+    np.repeat(np.linspace(100, 10, 10), 5) * (1 + 0.01 * np.resize([0, 1, -1], 50)),
+], ids=["up", "down", "held", "plateaus", "noisy log sweep", "noisy repeats",
+        "noisy repeats downward"])
 def test_a_one_way_sweep_is_drawn_whatever_its_noise(tmp_path, volts):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -420,20 +422,21 @@ def test_rescale_img_survives_a_guarded_contrast_pixel(tmp_path, csv_path):
     assert (finite.min(), finite.max()) == (0.0, 1.0)  # genuinely rescaled
 
 
+@pytest.mark.parametrize("shape", [(30, 8), (30,)], ids=["map", "spectrum"])
 @pytest.mark.parametrize("kernel", [2, 3, 5])
-def test_the_median_filter_leaves_missing_cells_out(kernel):
-    data = np.random.default_rng(0).normal(size=(30, 8))
-    data[[4, 5, 17]] = np.nan                         # guarded reference pixels
-    data[29, 7]      = np.nan
+def test_the_median_filter_leaves_missing_cells_out(kernel, shape):
+    data = np.random.default_rng(0).normal(size=shape)
+    data[[1, 4, 5, 17]] = np.nan                      # guarded reference pixels
+    data[(29,) if len(shape) == 1 else (29, 7)] = np.nan
     out  = processing.smooth_median(data, kernel=kernel)
 
     # The same median, one cell at a time.
     padded = np.pad(data, (kernel // 2, kernel - 1 - kernel // 2), mode="reflect")
-    for i, j in np.ndindex(data.shape):
-        window = padded[i:i + kernel, j:j + kernel]
-        if np.isnan(data[i, j]):
-            assert np.isnan(out[i, j])
+    for cell in np.ndindex(shape):
+        window = padded[tuple(slice(i, i + kernel) for i in cell)]
+        if np.isnan(data[cell]):
+            assert np.isnan(out[cell])
         elif np.isnan(window).any():
-            assert out[i, j] == pytest.approx(np.nanmedian(window))
+            assert out[cell] == pytest.approx(np.nanmedian(window))
         else:
-            assert out[i, j] == np.sort(window, axis=None)[window.size // 2]
+            assert out[cell] == np.sort(window, axis=None)[window.size // 2]

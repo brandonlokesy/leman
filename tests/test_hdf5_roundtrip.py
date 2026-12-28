@@ -555,9 +555,13 @@ def test_the_documented_recipe_rebuilds_the_contrast(tmp_path, options):
     page  = Path(__file__).parents[1] / "docs" / "api" / "hdf5.md"
     block = page.read_text(encoding="utf-8").split("```python")[1].split("```")[0]
     csv   = tmp_path / "scan.csv"
-    make_spectral_csv(csv)
+    counts       = 100 + np.random.default_rng(0).normal(size=(10, N_SWEEPS))
+    counts[5, 1] = 5000.0                                 # a spike, for the repair
+    make_spectral_csv(csv, roi1=counts)
     scan  = ACSpectralSweep(str(csv), spectra_type="R",
                             reference=np.linspace(50.0, 60.0, 10), **options)
+    if "cosmic_rays" in options:
+        assert scan.cosmic_ray_mask[5, 1]
     path  = Path(scan.to_hdf5(tmp_path / "scan.h5"))
     names = {"ACSpectralSweep": ACSpectralSweep}
     exec(textwrap.dedent(block).replace("scan.h5", path.as_posix()), names)
