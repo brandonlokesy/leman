@@ -42,7 +42,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 
-from leman import plotting
+from leman import plotting, processing
 from leman.loaders import ACSpectralSweep
 
 from test_loaders import (
@@ -418,3 +418,22 @@ def test_rescale_img_survives_a_guarded_contrast_pixel(tmp_path, csv_path):
     assert finite.size == arr.size - scan.n_sweeps    # only that column is gone
     assert np.isfinite(finite).all()
     assert (finite.min(), finite.max()) == (0.0, 1.0)  # genuinely rescaled
+
+
+@pytest.mark.parametrize("kernel", [2, 3, 5])
+def test_the_median_filter_leaves_missing_cells_out(kernel):
+    data = np.random.default_rng(0).normal(size=(30, 8))
+    data[[4, 5, 17]] = np.nan                         # guarded reference pixels
+    data[29, 7]      = np.nan
+    out  = processing.smooth_median(data, kernel=kernel)
+
+    # The same median, one cell at a time.
+    padded = np.pad(data, (kernel // 2, kernel - 1 - kernel // 2), mode="reflect")
+    for i, j in np.ndindex(data.shape):
+        window = padded[i:i + kernel, j:j + kernel]
+        if np.isnan(data[i, j]):
+            assert np.isnan(out[i, j])
+        elif np.isnan(window).any():
+            assert out[i, j] == pytest.approx(np.nanmedian(window))
+        else:
+            assert out[i, j] == np.sort(window, axis=None)[window.size // 2]

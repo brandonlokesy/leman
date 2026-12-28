@@ -46,7 +46,7 @@ with E14; **A10 and A7 fixed 2026-08-07**; **A9 and B1 both fixed 2026-08-10**, 
 closes the `ACImgSweep` pass; **A19–A21 fixed 2026-08-17/18** on
 `fix/nest-level-separation`; **A23 fixed 2026-08-18**; **A25 and A29 fixed
 2026-08-25**, the two Raman-loader entries, taken as two changes.
-**A26** was fixed in `dba1491`. **A18**, **A24**, **A27**, **A32–A54** and **A70–A71** were **fixed
+**A26** was fixed in `dba1491`. **A18**, **A24**, **A27**, **A32–A54** and **A70–A72** were **fixed
 2026-12-27/28** on `fix/claude-oneshots`. **A22**, **A28**, **A31**, **A55–A69** and **A75**
 are open.)*
 
@@ -1775,6 +1775,14 @@ supply `k` either.
 `_refuse_turning_axis` compared the retreat with half the *median* step, which is meter noise
 when settings are repeated: with three spectra per setting, 3 of 40 one-way sweeps were drawn
 at 0.1% noise and none at 1%. *Fixed:* half the largest step (`dev/decisions/0052`).
+
+**A72. The median filter of a map gives wrong values beside a blank pixel.**
+**[FIXED — 2026-12-28]** **S1, opt-in** **[verified by running]** `smooth_median` passed
+`NaN` to `scipy.ndimage.median_filter`, which sorts. Older than the branch, and made common by
+**A32**, which leaves a contrast blank where the reference holds no light. On the committed
+pair with `median_kernel=3` and a window at 657–672 nm, 152 of 67000 cells went blank, 248 got
+a wrong value and 289 blank cells got a number. *Fixed:* a blank cell stays blank and is left
+out of the medians around it; a block with no blank is filtered as before.
 
 **A75. A map can draw a short return over itself.** — *open* **S1, picture only.**
 **[verified by running]** The other side of **A71**: a return shorter than half the largest

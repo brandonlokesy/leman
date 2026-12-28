@@ -12,7 +12,7 @@ import warnings
 
 import numpy as np
 from scipy.integrate import trapezoid
-from scipy.ndimage import median_filter
+from scipy.ndimage import maximum_filter, median_filter
 from scipy.signal import savgol_filter
 import matplotlib.patches as patches
 
@@ -345,6 +345,8 @@ def smooth_median(spectra: np.ndarray, kernel: int = 3) -> np.ndarray:
     Parameters
     ----------
     spectra : np.ndarray
+        ``NaN`` marks a missing value.  It stays ``NaN``, and is left out of the
+        medians around it.
     kernel : int
         Filter kernel size.
 
@@ -352,7 +354,24 @@ def smooth_median(spectra: np.ndarray, kernel: int = 3) -> np.ndarray:
     -------
     np.ndarray
     """
-    return median_filter(spectra, size=kernel, mode="mirror")
+    missing = np.isnan(spectra)
+    if not missing.any():
+        return median_filter(spectra, size=kernel, mode="mirror")
+
+    # median_filter sorts each window, and NaN has no place in an order, so a window
+    # holding one gives a wrong value.  Filter with the gaps set to zero, which is right
+    # wherever the window holds none; `redo` marks the present cells where it holds one.
+    result = median_filter(np.where(missing, 0.0, spectra), size=kernel, mode="mirror")
+    redo   = maximum_filter(missing, size=kernel, mode="mirror") & ~missing
+
+    # windows[i, j] is the (kernel, kernel) patch around cell (i, j), with the edges
+    # mirrored as above.  windows[redo] is (n_redo, kernel, kernel): one median each.
+    before  = kernel // 2
+    padded  = np.pad(spectra, (before, kernel - 1 - before), mode="reflect")
+    windows = np.lib.stride_tricks.sliding_window_view(padded, (kernel,) * spectra.ndim)
+    result[redo]    = np.nanmedian(windows[redo].reshape(-1, kernel ** spectra.ndim), axis=1)
+    result[missing] = np.nan
+    return result
 
 
 def smooth_savgol(

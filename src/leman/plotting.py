@@ -754,7 +754,8 @@ def plot_spectral_map(
         Median filter size, applied to the block before it is drawn.  The
         footprint is square, so a value ``n`` above ``1`` takes the median over
         ``n`` detector pixels **and** ``n`` neighbouring sweep points, which are
-        independent measurements.  ``1``, the default, applies no filter.
+        independent measurements.  A blank cell stays blank and is left out of the
+        medians around it.  ``1``, the default, applies no filter.
     clim : tuple of (vmin, vmax), optional
         Colour axis limits, in the data's own units.  Auto-scaled if ``None``.
         Cannot be given together with *rescale_img*.
