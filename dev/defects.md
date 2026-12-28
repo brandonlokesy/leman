@@ -47,7 +47,7 @@ closes the `ACImgSweep` pass; **A19–A21 fixed 2026-08-17/18** on
 `fix/nest-level-separation`; **A23 fixed 2026-08-18**; **A25 and A29 fixed
 2026-08-25**, the two Raman-loader entries, taken as two changes.
 **A26** was fixed in `dba1491`. **A18**, **A24**, **A27** and **A32–A53** were **fixed
-2026-12-27/28** on `fix/claude-oneshots`. **A22**, **A28**, **A31** and **A54–A68** are
+2026-12-27/28** on `fix/claude-oneshots`. **A22**, **A28**, **A31** and **A54–A69** are
 open.)*
 
 **A1. `processing.remove_cosmic_rays` cannot be called at all.** **[FIXED — 2026-07-28, e77fabf]**
@@ -1711,6 +1711,28 @@ Compound ranges break `print` (S3). `MV/m` is refused (S3).
 panel corrupts the first animation, and `laser_ref=` is ignored for scans already built
 (S3). `save_figure` asks before overwriting by default and can write `x.png.png` (S4).
 
+**A69. Images, a second list.** — *open.*
+- `animate_wl_pl_spectra` compares the white light with the *shortest* other panel and then
+  sets `frames=`, which switches off the length check in `animate_panels`. White light 47,
+  PL 100 and spectra 46 animates 46 frames and warns about the white light only, where the
+  docstring promises a refusal (S3). *Fix:* trim only when the other panels agree.
+- One hot pixel can set the `"1/e"` threshold of a single image. **[verified by running]**
+  `position-scan/PL/pl_iter_0005.csv` gives 3 px² at (246, 319) with the defaults of
+  `analyse_diffusion_cloud`, and 1987 px² at (272, 205) with those of the sequence. No
+  warning (S3). See **A57** for the defaults.
+- `ACLaserRefImg` cannot report that there is no spot. **[verified by running]** An image of
+  noise returns a centre and a radius without a warning (S3).
+- `DiffusionCloudPanel(seq_result=…, show_roi=True)` draws no box: it asks the sequence for
+  `roi`, which only its frames have. `plot_diffusion_cloud(result=…, roi=, bg_region=)`
+  draws boxes the result was not computed with (S4).
+- A `np.float32` threshold is refused, and `_ACImg.__array__` lacks `copy=`, which warns
+  under NumPy 2 (S3). **[verified by running]**
+- Text: `architecture.md` and `0045` mention second moments, and none are computed; the
+  header of `diffusion.py` says `fitting.py` models spatial profiles, and it does not;
+  `example_locating_laser_spot` calls `tophat_radius` the radius of the white-light spot,
+  and it is the filter's; `example_position_xy_scan` still stores the crash of **A42** as its
+  output (S4).
+
 
 ## B. Dead parameters — accepted, documented, silently ignored
 
@@ -3217,7 +3239,7 @@ nothing above depends on them, but every task touching data paths or notebooks d
 
 **Opened 2026-12-27 by the full audit:** **A32–A68** and **C12**. Taken in the order they
 are numbered: **A32–A53**, and with them **A18**, **A24**, **A27** and **D3**, are fixed.
-**A54** waits for a confirmation, **A22** and **A55–A63** for a decision each. **A64–A68**
+**A54** waits for a confirmation, **A22** and **A55–A63** for a decision each. **A64–A69**
 and **C12** are edge cases and text, to be taken by whatever next edits their function.
 
 ## Possible future work
