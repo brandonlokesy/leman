@@ -4105,8 +4105,7 @@ class _SpectralSweep(_Sweep):
             raise ValueError(
                 f"bg_spectrum holds {bg_spectrum.n_sweeps} spectra, and a contrast "
                 f"takes one: it is subtracted from the reference as well as from the "
-                f"sample. Pass a single spectrum, for example their mean, "
-                f"bg.best_spectra.mean(axis=1)."
+                f"sample. Pass a single dark spectrum."
             )
 
         # A reference loaded with a background of its own has no pedestal left.

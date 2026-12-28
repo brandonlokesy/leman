@@ -507,11 +507,15 @@ def test_a_contrast_refuses_a_background_of_several_spectra(csv_and_ref):
         ACSpectralSweep(str(csv), spectra_type="R", reference=str(ref),
                         bg_spectrum=dark)
 
-    # The way out that the message names.
-    mean = dark.best_spectra.mean(axis=1)
-    scan = ACSpectralSweep(str(csv), spectra_type="PL", bg_spectrum=mean)
-    assert np.allclose(scan.spectra_bg, scan.spectra - mean[:, None])
-
     # Without a reference, each spectrum is the background of one sweep point.
     alone = ACSpectralSweep(str(csv), spectra_type="R", bg_spectrum=dark)
     assert np.allclose(alone.spectra_bg, 0.0)
+
+
+def test_a_contrast_takes_a_background_sweep_of_one_point(csv_and_ref, tmp_path):
+    csv, ref = csv_and_ref
+    one = tmp_path / "dark.csv"
+    make_spectral_csv(one, params={"V_A": [0.0]}, roi1=np.full((N_PIXELS, 1), 2.0))
+    scan = ACSpectralSweep(str(csv), spectra_type="R", reference=str(ref),
+                           bg_spectrum=ACSpectralSweep(str(one), spectra_type="R"))
+    assert np.allclose(scan.contrast_reference, scan.reference - 2.0)

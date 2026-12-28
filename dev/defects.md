@@ -1798,7 +1798,9 @@ the reference too, and a `bg_spectrum=` sweep of several spectra then met one re
 spectrum in `subtract_spectrum`: "background must be 1-D or the same shape". Before **A32** it
 loaded, with the background off the sample only. *Fixed:* refused before the file is read, in
 words. `bg_spectrum` is the dark response (Brandon, 2026-12-28), which does not depend on the
-sweep point, so one spectrum serves. The docstring of `subtract_spectrum` no longer calls a
+sweep point, so one spectrum serves. The message does not suggest averaging: a bare array has
+no wavelength axis to be checked, and `SyntheticSpectralSweep` reads one in the caller's order,
+not in that of `best_spectra`. The docstring of `subtract_spectrum` no longer calls a
 substrate reference a background.
 
 **A75. A map can draw a short return over itself.** — *open* **S1, picture only.**
